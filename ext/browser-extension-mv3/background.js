@@ -191,7 +191,7 @@
       }
     }
     async request(action, params = {}, ms = 25e3) {
-      if (!this.port && !this.connect()) throw new Error(this.error || "\u672A\u5B89\u88C5 Fufucode Native Messaging");
+      if (!this.port && !this.connect()) throw new Error(this.error || "\u672A\u5B89\u88C5 FuFuCode Native Messaging");
       let id = `nm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       return new Promise((resolve, reject) => {
         let timer = setTimeout(() => {
@@ -246,7 +246,7 @@
     let base = p.url.trim().replace(/\/+$/, ""), r = await fetch(`${base}/api/pair`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: p.code.trim(), pin: p.code.trim(), label: p.label || "Fufucode Chrome Extension" })
+      body: JSON.stringify({ code: p.code.trim(), pin: p.code.trim(), label: p.label || "FuFuCode Chrome Extension" })
     }), text = await r.text();
     try {
       let d = JSON.parse(text);
@@ -395,7 +395,7 @@
         } catch {
           gid = void 0, chatGroups.delete(chatKey);
         }
-      return gid === void 0 && (gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }), await chrome.tabGroups.update(gid, { title: `Fufucode \xB7 ${(label || "\u534F\u540C").slice(0, 18)}`, color: "cyan" }), chatGroups.set(chatKey, gid)), persistTabState(), (await chrome.tabGroups.get(gid)).title || "Fufucode";
+      return gid === void 0 && (gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }), await chrome.tabGroups.update(gid, { title: `FuFuCode \xB7 ${(label || "\u534F\u540C").slice(0, 18)}`, color: "cyan" }), chatGroups.set(chatKey, gid)), persistTabState(), (await chrome.tabGroups.get(gid)).title || "FuFuCode";
     } catch {
       persistTabState();
       return;
@@ -1591,7 +1591,7 @@
       if (!sc?.schedule?.enabled) return;
       let ok = !1;
       try {
-        await notifyUser("Fufucode \u5B9A\u65F6\u4EFB\u52A1\u89E6\u53D1", `/${sc.slash} \xB7 ${sc.title}`, 1), await onRun(sc), sc.schedule.lastRunMs = Date.now(), sc.schedule.lastError = void 0, ok = !0;
+        await notifyUser("FuFuCode \u5B9A\u65F6\u4EFB\u52A1\u89E6\u53D1", `/${sc.slash} \xB7 ${sc.title}`, 1), await onRun(sc), sc.schedule.lastRunMs = Date.now(), sc.schedule.lastError = void 0, ok = !0;
       } catch (e) {
         sc.schedule.lastError = e instanceof Error ? e.message : String(e), await notifyUser("\u5B9A\u65F6\u4EFB\u52A1\u5931\u8D25", sc.schedule.lastError, 2);
       }
@@ -1648,7 +1648,7 @@
     })), await hydrateOnce;
   }
   async function proxyRpcWithHost(host, method, httpPath, nativeAction, nativeParams = {}, httpBody) {
-    if (!host) throw new Error("\u5C1A\u672A\u8FDE\u63A5 Fufucode \u5BBF\u4E3B");
+    if (!host) throw new Error("\u5C1A\u672A\u8FDE\u63A5 FuFuCode \u5BBF\u4E3B");
     return host.hostType === "native" ? nativeRelay.request(nativeAction, nativeParams) : callHostHttp(host, method, httpPath, httpBody);
   }
   async function proxyRpc(method, httpPath, nativeAction, nativeParams = {}, httpBody) {
@@ -1787,7 +1787,7 @@
       }
     })(), request = { confirmId, tabId, url: redactUrl(url), domain, action, reason, summary, createdAtMs: Date.now() };
     await overlayCall(tabId, { t: "overlay:needsYou", label: `\u9700\u8981\u786E\u8BA4\uFF1A${action}` });
-    let notifId = await notifyUser("Fufucode \u5B89\u5168\u786E\u8BA4", `${domain}: ${reason}\uFF08\u70B9\u51FB\u6253\u5F00\u4FA7\u680F\u786E\u8BA4\uFF09`, 2);
+    let notifId = await notifyUser("FuFuCode \u5B89\u5168\u786E\u8BA4", `${domain}: ${reason}\uFF08\u70B9\u51FB\u6253\u5F00\u4FA7\u680F\u786E\u8BA4\uFF09`, 2);
     notifId && notifActions.set(notifId, { windowId, tabId }), broadcast({ t: "reverse:confirmRequested", request });
     try {
       return await new Promise((resolve) => {
@@ -1852,7 +1852,7 @@
           let activeOwner2 = getTabOwner(tab.id);
           if (activeOwner2 && activeOwner2 !== sessionKey) return reply(!1, null, `\u76EE\u6807\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${activeOwner2}) \u5360\u7528`);
           let gLabel2 = await ensureTabInChatGroup(tab.id, sessionKey);
-          await setWorkingTab(tab.id, `Fufucode \xB7 ${navDir}`, gLabel2);
+          await setWorkingTab(tab.id, `FuFuCode \xB7 ${navDir}`, gLabel2);
           try {
             let res = await runCdpEnhancedAction(tab, navDir, args, sessionKey);
             return reply(res.ok !== !1, res, res.error);
@@ -1865,7 +1865,7 @@
         let activeOwner = tab?.id ? getTabOwner(tab.id) : null;
         if (tab = !tab?.id || isRestrictedTabUrl(tab.url) || activeOwner && activeOwner !== sessionKey ? await chrome.tabs.create({ url, active: !0 }) : await chrome.tabs.update(tab.id, { url }) ?? tab, tab?.id) {
           let navTabId = tab.id, gLabel2 = await ensureTabInChatGroup(navTabId, sessionKey);
-          await setWorkingTab(navTabId, "Fufucode \xB7 navigate", gLabel2);
+          await setWorkingTab(navTabId, "FuFuCode \xB7 navigate", gLabel2);
           try {
             await waitForTabNavigation(navTabId, String(args.waitUntil || "load"), Number(args.timeoutMs) || 12e3), tab = await chrome.tabs.get(navTabId).catch(() => tab);
           } finally {
@@ -1903,7 +1903,7 @@
         }
       }
       let gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
-      await setWorkingTab(tab.id, `Fufucode \xB7 ${action}`, gLabel);
+      await setWorkingTab(tab.id, `FuFuCode \xB7 ${action}`, gLabel);
       try {
         if (act === "evaluate") return reply(!0, { ok: !0, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId == "string" ? args.sessionId : void 0) });
         let res = await runCdpEnhancedAction(tab, action, args, sessionKey);
@@ -2098,7 +2098,7 @@
             await enqueuePendingDraft({ attachment: att });
             let opened = !1;
             if (tab.windowId !== void 0 && chrome.sidePanel?.open && (opened = await chrome.sidePanel.open({ windowId: tab.windowId }).then(() => !0).catch(() => !1)), !opened) {
-              let nid = await notifyUser("\u622A\u56FE\u5DF2\u653E\u5165\u5F85\u53D1\u8349\u7A3F", "\u70B9\u51FB\u901A\u77E5\u6253\u5F00 Fufucode \u4FA7\u680F\u67E5\u770B\u5E76\u53D1\u9001", 1);
+              let nid = await notifyUser("\u622A\u56FE\u5DF2\u653E\u5165\u5F85\u53D1\u8349\u7A3F", "\u70B9\u51FB\u901A\u77E5\u6253\u5F00 FuFuCode \u4FA7\u680F\u67E5\u770B\u5E76\u53D1\u9001", 1);
               nid && notifActions.set(nid, { windowId: tab.windowId, tabId: tab.id });
             }
           }
@@ -2123,7 +2123,7 @@
     t && triggerCmdOrMenu(cmd, t).catch((e) => notifyUser("\u64CD\u4F5C\u5931\u8D25", String(e), 2));
   });
   var regMenus = () => chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "send-selection", title: "\u53D1\u9001\u9009\u4E2D\u5185\u5BB9\u5230 Fufucode", contexts: ["selection"] }), chrome.contextMenus.create({ id: "collect-page", title: "\u91C7\u96C6\u6574\u9875 Markdown \u5230 Fufucode", contexts: ["page"] }), chrome.contextMenus.create({ id: "inspect-element", title: "Inspect Pro \u62FE\u53D6\u5143\u7D20", contexts: ["page", "selection"] }), chrome.contextMenus.create({ id: "capture-region", title: "\u533A\u57DF\u622A\u56FE\u4E0E\u6807\u6CE8", contexts: ["page"] });
+    chrome.contextMenus.create({ id: "send-selection", title: "\u53D1\u9001\u9009\u4E2D\u5185\u5BB9\u5230 FuFuCode", contexts: ["selection"] }), chrome.contextMenus.create({ id: "collect-page", title: "\u91C7\u96C6\u6574\u9875 Markdown \u5230 FuFuCode", contexts: ["page"] }), chrome.contextMenus.create({ id: "inspect-element", title: "Inspect Pro \u62FE\u53D6\u5143\u7D20", contexts: ["page", "selection"] }), chrome.contextMenus.create({ id: "capture-region", title: "\u533A\u57DF\u622A\u56FE\u4E0E\u6807\u6CE8", contexts: ["page"] });
   });
   chrome.runtime.onInstalled.addListener(regMenus);
   chrome.runtime.onStartup.addListener(regMenus);
@@ -2131,7 +2131,7 @@
   initScheduleListener(async (sc) => {
     await ensureHydrated(), await refreshHosts();
     let host = (sc.hostId ? hostsCache.find((h) => h.id === sc.hostId) : null) ?? getHost(), sid = sc.sessionId || activeSessionId;
-    if (!host) throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684 Fufucode \u5BBF\u4E3B\uFF08\u8BF7\u68C0\u67E5\u8FDE\u63A5\u72B6\u6001\uFF09");
+    if (!host) throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684 FuFuCode \u5BBF\u4E3B\uFF08\u8BF7\u68C0\u67E5\u8FDE\u63A5\u72B6\u6001\uFF09");
     if (!sid) throw new Error("\u672A\u7ED1\u5B9A\u6216\u6253\u5F00\u4EFB\u4F55\u76EE\u6807\u4F1A\u8BDD\uFF08\u8BF7\u5728\u4FA7\u680F\u6253\u5F00\u4E00\u6B21\u4F1A\u8BDD\u540E\u91CD\u65B0\u4FDD\u5B58\u5B9A\u65F6\u4EFB\u52A1\uFF09");
     let t = await activeTab(), pre = t && !isRestrictedTabUrl(t.url) ? `<chrome-tab id="${t.id}" title="${t.title || ""}" url="${redactUrl(t.url || "")}" />
 

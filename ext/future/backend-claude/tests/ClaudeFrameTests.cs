@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Fufucode.Claude;
+using FuFuCode.Claude;
 
-namespace Fufucode.Claude.Tests;
+namespace FuFuCode.Claude.Tests;
 
 /// <summary>
 /// stream-json 帧解码：使用 2026-10-16 真实抓取到的帧形状，正负双向断言。

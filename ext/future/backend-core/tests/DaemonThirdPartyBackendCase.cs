@@ -1,4 +1,4 @@
-// 隔离存档：原 tests/Fufucode.Daemon.Tests/Program.cs 的第三方后端经 FumoHost 执行与异构盲审用例（2026-12-09 随可选后端移出）。
+// 隔离存档：原 tests/FuFuCode.Daemon.Tests/Program.cs 的第三方后端经 FumoHost 执行与异构盲审用例（2026-12-09 随可选后端移出）。
 
     // 4. Third-party backend execution & heterogeneous blind review via FumoHost (zero NativeCSharpChatSession casts!).
     var thirdPartyRoot = Fixture.NewRoot("graph-3p");

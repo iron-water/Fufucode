@@ -1,8 +1,8 @@
 // 隔离存档：CLI 经 FakePi 的聊天流式、审批与会话展示/删除回归（原 CliTests 前半段）。
-using Fufucode.App.Abstractions;
-using Fufucode.Cli;
-using Fufucode.Core;
-using Fufucode.Pi;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Cli;
+using FuFuCode.Core;
+using FuFuCode.Pi;
 using System.Text.Json;
 
 internal static class CliPiTests

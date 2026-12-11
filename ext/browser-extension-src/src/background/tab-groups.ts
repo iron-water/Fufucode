@@ -111,11 +111,11 @@ export async function ensureTabInChatGroup(tabId: number, chatKey: string, label
     }
     if (gid === undefined) {
       gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
-      await chrome.tabGroups.update(gid, { title: `Fufucode · ${(label || "协同").slice(0, 18)}`, color: "cyan" });
+      await chrome.tabGroups.update(gid, { title: `FuFuCode · ${(label || "协同").slice(0, 18)}`, color: "cyan" });
       chatGroups.set(chatKey, gid);
     }
     persistTabState();
-    return (await chrome.tabGroups.get(gid)).title || "Fufucode";
+    return (await chrome.tabGroups.get(gid)).title || "FuFuCode";
   } catch { persistTabState(); return undefined; }
 }
 

@@ -2,8 +2,8 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using Fufucode.Core;
-using Fufucode.Pi;
+using FuFuCode.Core;
+using FuFuCode.Pi;
 
 /// <summary>
 /// A13 contract package: thinking-level availability, extension UI audit trail, read-only session

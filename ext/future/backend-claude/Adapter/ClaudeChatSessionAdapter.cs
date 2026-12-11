@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Fufucode.App.Abstractions;
+using FuFuCode.App.Abstractions;
 
-namespace Fufucode.Claude;
+namespace FuFuCode.Claude;
 
 /// <summary>
-/// 把官方 Claude Code CLI 的 stream-json 会话映射到 Fufucode 冻结的 UI 无依赖聊天契约。
+/// 把官方 Claude Code CLI 的 stream-json 会话映射到 FuFuCode 冻结的 UI 无依赖聊天契约。
 /// 说明：
 /// - assistant 文本块映射为打字机文本流（含 --include-partial-messages 的增量）；
 /// - assistant tool_use 块映射为统一工具调用，审批通过 control_request/can_use_tool 往返；

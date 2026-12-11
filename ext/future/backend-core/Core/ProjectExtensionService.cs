@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>Persisted selection and disk status, never a claim about another process's loaded extensions.</summary>
 public sealed record ProjectExtensionStatus(string Path, bool Enabled, bool Exists, bool HasRecordedError);

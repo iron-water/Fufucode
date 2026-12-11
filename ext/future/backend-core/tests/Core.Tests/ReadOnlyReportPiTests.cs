@@ -2,8 +2,8 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Fufucode.Core;
-using Fufucode.Pi;
+using FuFuCode.Core;
+using FuFuCode.Pi;
 
 internal static class ReadOnlyReportPiTests
 {
@@ -20,7 +20,7 @@ internal static class ReadOnlyReportPiTests
             var args = new List<string> { "--project", work ?? project, "--app-data", data ?? Path.Combine(stage, "data"), "--json" };
             if (session is not null) { args.Add("--session"); args.Add(session); }
             args.AddRange(command); int code;
-            try { Console.SetOut(output); Console.SetError(error); code = await Fufucode.Cli.Program.Main(args.ToArray()); }
+            try { Console.SetOut(output); Console.SetError(error); code = await FuFuCode.Cli.Program.Main(args.ToArray()); }
             finally { Console.SetOut(savedOut); Console.SetError(savedError); }
             var text = output.ToString();
             records.Add(new { command = args, exitCode = code, stdout = text, stderr = error.ToString() });

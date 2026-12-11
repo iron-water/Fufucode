@@ -4,7 +4,7 @@
 
 规则：
   - 用户系统已有该工具链时，应用直接使用，不需要下载；
-  - 只有缺失时，用户才安装到 %LOCALAPPDATA%\Fufucode\runtime\<id>；
+  - 只有缺失时，用户才安装到 %LOCALAPPDATA%\FuFuCode\runtime\<id>；
   - 每个包落地后必须能独立启动，脚本会做启动冒烟。
 
 产物：

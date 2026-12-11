@@ -8,7 +8,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>
     /// 液态玻璃表面：在背后绘制 vibrancy→blur→圆角透镜折射→色散→边缘高光管线。

@@ -1,10 +1,10 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.App.Features.Extensions;
-using Fufucode.Core.Extensions;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.Sketch;
+namespace FuFuCode.Extensions.Sketch;
 
 /// <summary>草图扩展（App 端）：向输入栏挂载“绘制草图”动作。</summary>
 public sealed class SketchExtension : IExtension

@@ -11,7 +11,7 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 概览：本地化还原 Magpie / Claude 上下文窗口看板。
@@ -480,8 +480,8 @@ internal sealed class PerfOverviewView : UserControl
         var sessionName = snapshot.SessionLabel;
         var traceId = snapshot.LatestTurn?.TraceId ?? 0;
         _breadcrumbText.Text = traceId == 0
-            ? $"Fufucode > {sessionName}"
-            : $"Fufucode > {sessionName} > #{traceId:x}";
+            ? $"FuFuCode > {sessionName}"
+            : $"FuFuCode > {sessionName} > #{traceId:x}";
         _roundsCountText.Text = $"{snapshot.TurnCount} 轮";
         if (snapshot.Context.Request is { } request) _breadcrumbText.Text += $" · 第 {snapshot.Context.Generation} 代 · 前缀 {request.Prefix}";
         _requestsCountText.Text = $"{snapshot.ModelCalls} 个请求";

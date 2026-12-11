@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Fufucode.Core.Backend;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 协议适配插件共用的本地历史文件读取：{ "messages": [...] }。

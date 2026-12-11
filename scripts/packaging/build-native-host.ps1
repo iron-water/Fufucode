@@ -1,5 +1,5 @@
 <#
-Compiles the Fufucode Windows native in-process hostfxr executable (tools/fufucode-dotnet-host/host.c)
+Compiles the FuFuCode Windows native in-process hostfxr executable (tools/fufucode-dotnet-host/host.c)
 for CLI, App, or FUI. Supports both MinGW (gcc + windres) and MSVC BuildTools (cl.exe + rc.exe),
 with content-addressed caching under <MainRepoRoot>/tmp/native-host-cache.
 #>
@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('cli', 'app', 'fui', 'host')][string]$Role,
     [Parameter(Mandatory = $true)][string]$Destination,
     [string]$AppVersion = '',
-    [string]$ProductName = 'Fufucode',
+    [string]$ProductName = 'FuFuCode',
     [string]$InternalName = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -21,8 +21,8 @@ $destFull = [IO.Path]::GetFullPath($Destination)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destFull) | Out-Null
 
 $targetDll = switch ($Role) {
-    'cli' { 'Fufucode.Cli.dll' }
-    'app' { 'Fufucode.App.dll' }
+    'cli' { 'FuFuCode.Cli.dll' }
+    'app' { 'FuFuCode.App.dll' }
     'fui' { 'fui.dll' }
     'host' { 'FumoHost.dll' }
 }
@@ -51,7 +51,7 @@ $inputFiles = @(
 )
 if ($isGui) {
     $inputFiles += (Join-Path $root 'assets\icon\fufucode.ico')
-    $inputFiles += (Join-Path $root 'src\Fufucode.App\app.manifest')
+    $inputFiles += (Join-Path $root 'src\FuFuCode.App\app.manifest')
 }
 $cacheKey = Get-NativeBinaryCacheKey -TargetKind 'host' -Role $Role -NumericVersion $numericString `
     -ProductName $ProductName -InternalName $InternalName -ToolchainIdentity $toolchain.Identity -InputFiles $inputFiles

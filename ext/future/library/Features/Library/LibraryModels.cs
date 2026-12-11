@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 /// <summary>资料条目类型。网页首版只保存链接与用户提供的快照，不抓取网络内容。</summary>
 public enum LibraryEntryKind

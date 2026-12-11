@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Fufucode.App.Abstractions;
+using FuFuCode.App.Abstractions;
 
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>Maps the real Pi coordinator onto the UI's frozen, UI-free chat contract.</summary>
 public sealed class PiChatSessionAdapter : IChatSession, IBackendChatSession, IExtensionUiSession, IPromptHandledSession, IChatAttachments, IExecutionModeSession, IPresentationProfiled, IAsyncDisposable
@@ -74,7 +74,7 @@ public sealed class PiChatSessionAdapter : IChatSession, IBackendChatSession, IE
 
     public SessionConnection Connection => Map(_session.Snapshot.Connection);
     public string BackendId => BackendCapabilities.StorageId(_session.Backend);
-    public BackendPresentationProfile Presentation => _session.Backend == Fufucode.Core.BackendId.Omp
+    public BackendPresentationProfile Presentation => _session.Backend == FuFuCode.Core.BackendId.Omp
         ? BackendPresentationProfile.Omp
         : BackendPresentationProfile.Pi;
     public string BackendName => _session.Capabilities.Name;
@@ -122,7 +122,7 @@ public sealed class PiChatSessionAdapter : IChatSession, IBackendChatSession, IE
         if (observers is null) return;
         foreach (Action<T> observer in observers.GetInvocationList())
             try { observer(value); }
-            catch (Exception error) { Debug.WriteLine($"Fufucode extension UI observer failed: {error}"); }
+            catch (Exception error) { Debug.WriteLine($"FuFuCode extension UI observer failed: {error}"); }
     }
 
     public async Task SendAsync(string text, CancellationToken cancellationToken = default)
@@ -235,12 +235,12 @@ public sealed class PiChatSessionAdapter : IChatSession, IBackendChatSession, IE
                 EmitTool(tool);
                 break;
             case PiOtherEvent { Type: "agent_settled" }:
-            case PiOtherEvent { Type: "session_settled" } when _session.Backend == Fufucode.Core.BackendId.Omp:
-            case PiOtherEvent { Type: "prompt_result" } result when _session.Backend == Fufucode.Core.BackendId.Omp &&
+            case PiOtherEvent { Type: "session_settled" } when _session.Backend == FuFuCode.Core.BackendId.Omp:
+            case PiOtherEvent { Type: "prompt_result" } result when _session.Backend == FuFuCode.Core.BackendId.Omp &&
                 result.Raw.TryGetProperty("sessionSettled", out var settled) && settled.ValueKind == JsonValueKind.True:
                 lock (_gate)
                 {
-                    if (_session.Backend == Fufucode.Core.BackendId.Omp && _terminalPublished) break;
+                    if (_session.Backend == FuFuCode.Core.BackendId.Omp && _terminalPublished) break;
                     _terminalPublished = true;
                     _hasOutcome = true;
                 }
@@ -341,7 +341,7 @@ public sealed class PiChatSessionAdapter : IChatSession, IBackendChatSession, IE
         foreach (EventHandler<SessionEvent> handler in handlers.GetInvocationList())
         {
             try { handler(this, ev); }
-            catch (Exception error) { Debug.WriteLine($"Fufucode UI event observer failed: {error}"); }
+            catch (Exception error) { Debug.WriteLine($"FuFuCode UI event observer failed: {error}"); }
         }
     }
 

@@ -6,9 +6,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Fufucode.App.ViewModels;
+using FuFuCode.App.ViewModels;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 /// <summary>
 /// 宿主需实现的文件/目录选择器。资料库模块不直接依赖窗口或存储提供者，

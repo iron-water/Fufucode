@@ -14,7 +14,7 @@
       orphan    现行面文档必须能从入口文件走到（BFS 沿相对链接）。
       dup-name  非 archive 目录不得出现同名 .md（同一事实源两份副本）。
       banned    现行面不得把已撤销的结构当现行结构描述：
-                src/Fufucode.Web、app/plugins-dist、GraphNativeExecutor、extensions/fufucode-bridge。
+                src/FuFuCode.Web、app/plugins-dist、GraphNativeExecutor、extensions/fufucode-bridge。
                 同一行出现「已撤销/不存在/移除/历史」等词视为在描述历史，放行。
       coderef   源码、脚本、构建、测试里出现的 docs/**.md 路径必须存在。
 
@@ -67,7 +67,7 @@ $entryFiles = @(
 
 # 描述历史时允许出现的已撤销结构名
 $bannedPatterns = @(
-    'src/Fufucode\.Web', 'src\\Fufucode\.Web',
+    'src/FuFuCode\.Web', 'src\\FuFuCode\.Web',
     'app/plugins-dist', 'app\\plugins-dist',
     'GraphNativeExecutor',
     'extensions/fufucode-bridge'

@@ -1,0 +1,105 @@
+using System.Text.Json;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Runtimes;
+
+namespace FuFuCode.Cli;
+
+/// <summary>
+/// 环境总览：不打开会话、不获取会话租约、不修改会话元数据。
+/// 用于快速判断“默认后端是谁、是否可用、模型端点是否配好、工具链/扩展是否齐”。
+/// 读取设置会确保应用目录存在，但不写入任何设置值。
+/// </summary>
+internal static class CliStatusCommands
+{
+    public static async Task<int> RunAsync(CliOptions options, TextWriter output,
+        CancellationToken cancellationToken)
+    {
+        if (options.Arguments.Count > 0)
+            throw new ArgumentException("Usage: fufucode status [--json].");
+
+        var layout = new AppDataLayout(options.AppDataRoot);
+        var settings = new AppSettingsStore(layout);
+
+        var endpoint = settings.Current.Endpoint;
+        var endpointConfigured = endpoint is not null && !string.IsNullOrWhiteSpace(endpoint.BaseUrl);
+        var credentialConfigured = false;
+        if (endpointConfigured && !string.IsNullOrWhiteSpace(endpoint!.ApiKeyEnvironmentVariable))
+        {
+            ICredentialResolver resolver = new LocalMagpieCredentialResolver(layout);
+            var secret = await resolver.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken);
+            credentialConfigured = !string.IsNullOrWhiteSpace(secret);
+        }
+
+        var projectPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.ProjectPath));
+        var projectExists = Directory.Exists(projectPath);
+        var metadata = new DesktopMetadataStore(layout);
+        var project = projectExists ? metadata.TryGetProject(projectPath) : null;
+        var sessions = project is null ? [] : metadata.ListSessions(project.Id);
+        var latest = sessions.OrderByDescending(session => session.LastOpened).FirstOrDefault();
+
+        var toolchains = ToolchainCatalog.All
+            .Select(item => ToolchainCatalog.Detect(layout, item.Id))
+            .ToArray();
+        var catalog = ExtensionCatalog.ScanDefault();
+        using var extensionState = new ExtensionStateStore(layout.Root, watch: false);
+        var enabledExtensions = catalog.All.Count(package => extensionState.IsEnabled(package.Manifest));
+
+        if (options.Json)
+        {
+            await output.WriteLineAsync(JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                project = projectPath,
+                projectExists,
+                model = settings.Current.SelectedModel,
+                thinkingLevel = settings.Current.ThinkingLevel,
+                endpoint = endpoint is null ? null : new
+                {
+                    providerName = endpoint.ProviderName,
+                    baseUrl = endpoint.BaseUrl,
+                    modelId = endpoint.ModelId,
+                    credentialConfigured
+                },
+                sessions = new
+                {
+                    count = sessions.Count,
+                    latest = latest is null ? null : new
+                    {
+                        id = latest.Id,
+                        name = latest.Name,
+                        backend = BackendCapabilities.StorageId(latest.Backend),
+                        lastOpenedUtc = latest.LastOpened
+                    }
+                },
+                toolchains = toolchains.Select(status => new
+                {
+                    id = status.Id,
+                    available = status.Available,
+                    systemPath = status.SystemPath,
+                    managedPath = status.ManagedPath,
+                    diagnostic = status.Diagnostic
+                }),
+                extensions = new { present = catalog.All.Count, enabled = enabledExtensions, errors = catalog.Errors.Count }
+            }));
+            return 0;
+        }
+
+        await output.WriteLineAsync($"project    : {projectPath} ({(projectExists ? "exists" : "missing")})");
+        await output.WriteLineAsync($"model      : {settings.Current.SelectedModel ?? "unset"}");
+        await output.WriteLineAsync($"thinking   : {settings.Current.ThinkingLevel ?? "unset"}");
+        await output.WriteLineAsync(endpoint is null
+            ? "endpoint   : unset"
+            : $"endpoint   : {endpoint.ProviderName} {endpoint.BaseUrl} (credential: {(credentialConfigured ? "configured" : "missing")})");
+        await output.WriteLineAsync(latest is null
+            ? $"sessions   : {sessions.Count}"
+            : $"sessions   : {sessions.Count}, latest {latest.Id} [{BackendCapabilities.StorageId(latest.Backend)}] " +
+                latest.LastOpened.ToLocalTime().ToString("g"));
+        await output.WriteLineAsync("toolchains : " + string.Join(", ",
+            toolchains.Select(status => status.Id + "=" + (status.Available ? "ok" : "missing"))));
+        await output.WriteLineAsync($"extensions : {enabledExtensions}/{catalog.All.Count} enabled" +
+            (catalog.Errors.Count == 0 ? "" : $", {catalog.Errors.Count} invalid"));
+        return 0;
+    }
+}

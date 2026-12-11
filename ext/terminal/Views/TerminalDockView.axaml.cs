@@ -10,12 +10,12 @@ using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Fufucode.App.Infrastructure;
-using Fufucode.Extensions.Terminal.Features.TerminalExperience;
-using Fufucode.Extensions.Terminal.Infrastructure;
-using Fufucode.Extensions.Terminal.ViewModels;
+using FuFuCode.App.Infrastructure;
+using FuFuCode.Extensions.Terminal.Features.TerminalExperience;
+using FuFuCode.Extensions.Terminal.Infrastructure;
+using FuFuCode.Extensions.Terminal.ViewModels;
 
-namespace Fufucode.Extensions.Terminal.Views;
+namespace FuFuCode.Extensions.Terminal.Views;
 
 public partial class TerminalDockView : UserControl
 {
@@ -524,7 +524,7 @@ public partial class TerminalDockView : UserControl
     {
         void ApplyTheme(object? sender, EventArgs args) => dialog.RequestedThemeVariant = TerminalThemeScope.ActualThemeVariant;
         dialog.Opened += ApplyTheme;
-        try { return await Fufucode.App.Features.Extensions.HostDialogs.ShowAsync<bool>(dialog, owner); }
+        try { return await FuFuCode.App.Features.Extensions.HostDialogs.ShowAsync<bool>(dialog, owner); }
         finally { dialog.Opened -= ApplyTheme; }
     }
 

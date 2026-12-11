@@ -1,7 +1,7 @@
-using Fufucode.App.Features.Extensions;
-using Fufucode.Core.Extensions;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.InteractiveUI;
+namespace FuFuCode.Extensions.InteractiveUI;
 
 /// <summary>
 /// 交互增强扩展（App 端）：声明 <c>ui</c> 围栏语言，把 JSONL 描述的组件渲染成原生控件。

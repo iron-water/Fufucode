@@ -1,13 +1,13 @@
 using System.Text.Json;
-using Fufucode.Claude;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
+using FuFuCode.Claude;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.Extensions.Claude;
+namespace FuFuCode.Extensions.Claude;
 
 /// <summary>
 /// Claude Code 官方 CLI 的会话工厂。原先位于 Core 的 Claude 分支整体搬到这里；
-/// Core 只通过 <see cref="IBackendSessionFactory"/> 调用，不再引用 Fufucode.Claude。
+/// Core 只通过 <see cref="IBackendSessionFactory"/> 调用，不再引用 FuFuCode.Claude。
 /// </summary>
 public sealed class ClaudeSessionFactory : IBackendSessionFactory
 {

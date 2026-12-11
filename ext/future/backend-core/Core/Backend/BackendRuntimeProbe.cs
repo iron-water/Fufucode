@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 显式运行时路径解析。调用方（组合根）给出各内核的实际入口路径；

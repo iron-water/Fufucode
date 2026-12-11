@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.LayerFs;
+namespace FuFuCode.Extensions.LayerFs;
 
 /// <summary>LayerFS 无头部件：桥接环境探测与项目列表的声明式面板。</summary>
 public sealed class LayerFsExtension : IExtension

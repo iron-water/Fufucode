@@ -5,9 +5,9 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
-using Fufucode.App.Features.Skins;
+using FuFuCode.App.Features.Skins;
 
-namespace Fufucode.App.Views;
+namespace FuFuCode.App.Views;
 
 /// <summary>Owned windows are separate resource scopes. Explicitly inherit the owner's skin
 /// while keeping confirmation text, commands and cancellation behavior unchanged.</summary>

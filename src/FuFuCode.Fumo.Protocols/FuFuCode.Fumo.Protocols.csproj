@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FUMO 模型线协议驱动包（仅依赖 FuFuCode.Fumo.Kernel，零第三方 NuGet 依赖）：
+    OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini 与模型目录发现。
+    与动态脚本、本地工作区/原语完全正交，可供无文件/无终端的云端或嵌入式 Agent 直接选用。
+  -->
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>FuFuCode.Core.Backend</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FuFuCode.Fumo.Kernel/FuFuCode.Fumo.Kernel.csproj" />
+  </ItemGroup>
+</Project>

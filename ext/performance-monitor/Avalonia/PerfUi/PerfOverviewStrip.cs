@@ -5,7 +5,7 @@ using Avalonia.Input;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>从启动到现在的压缩总览：每一轮一段，点击跳到该轮。</summary>
 internal sealed class PerfOverviewStrip : Control

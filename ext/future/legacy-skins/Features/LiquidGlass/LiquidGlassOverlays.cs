@@ -2,7 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>前置高光层：边缘高光 draw op 挂这里，确保压在内容之上渲染。</summary>
     internal sealed class LiquidGlassFrontOverlay : Control

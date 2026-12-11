@@ -1,4 +1,4 @@
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 按 span 名称维护滑动窗口样本与 EWMA 基线。

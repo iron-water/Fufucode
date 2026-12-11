@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.App.Abstractions;
+using FuFuCode.App.Abstractions;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 后端插件打开一个会话所需的全部宿主上下文。

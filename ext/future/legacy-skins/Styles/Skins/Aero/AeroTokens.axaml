@@ -2,9 +2,9 @@
      真源：docs/archive/design/skin-teacher-reference.md §3.2/§3.4 与教师 CSS
      docs/archive/design/frontend-prototype/skins/teacher/css/teacher-tokens.css（Aero 亮/暗段）。
      规则（同教师样板）：全部给具体值（SolidColorBrush / LinearGradientBrush / Color），
-     不用 StaticResource 别名——FufucodeTheme 现有 App* 是 StaticResource 别名，运行时换字典不会刷新；
+     不用 StaticResource 别名——FuFuCodeTheme 现有 App* 是 StaticResource 别名，运行时换字典不会刷新；
      模板/限定样式一律 DynamicResource 引用本字典。
-     边界：本文件只定义资源，不改 FufucodeTheme.axaml / FluentTokens.axaml / App.axaml。
+     边界：本文件只定义资源，不改 FuFuCodeTheme.axaml / FluentTokens.axaml / App.axaml。
      内容纸、编辑器、终端、diff 全部不透明且无渐变；画刷只放在 chrome / 控件外观层。
      Aero Night 是教师自定暗色，用户视觉确认未完成，不按“已接受风格”宣称。 -->
 <ResourceDictionary xmlns="https://github.com/avaloniaui"

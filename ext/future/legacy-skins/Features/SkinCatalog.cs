@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Fufucode.App.Features.Skins;
+namespace FuFuCode.App.Features.Skins;
 
 /// <summary>
 /// 可选皮肤标识。亮/暗由 ThemeVariant 表达，不是独立皮肤；Fluent 始终是默认。
@@ -69,16 +69,16 @@ public static class SkinCatalog
         "Win8 直角平面色块",
         "Windows 8 风格样板：直角、平面色块、整块强调色选择态；固定强调色（亮 #2D89EF / 暗 #4DB2FF）。",
         false,
-        "avares://Fufucode.App/Styles/Skins/Metro.axaml",
-        "avares://Fufucode.App/Styles/Skins/MetroStyles.axaml");
+        "avares://FuFuCode.App/Styles/Skins/Metro.axaml",
+        "avares://FuFuCode.App/Styles/Skins/MetroStyles.axaml");
 
     private static readonly SkinDefinition Material3Definition = new(
         SkinId.Material3, "material3", "Material 3",
         "胶囊形与色调分层",
         "Material 3 样板：胶囊按钮、色调分层容器、状态层叠加；固定强调色（亮 #6750A4 / 暗 #D0BCFF），字体回退系统 Segoe 族。",
         false,
-        "avares://Fufucode.App/Styles/Skins/Material3.axaml",
-        "avares://Fufucode.App/Styles/Skins/Material3Styles.axaml");
+        "avares://FuFuCode.App/Styles/Skins/Material3.axaml",
+        "avares://FuFuCode.App/Styles/Skins/Material3Styles.axaml");
 
     private static readonly SkinDefinition AeroDefinition = new(
         SkinId.Aero, "aero", "Aero",
@@ -91,8 +91,8 @@ public static class SkinCatalog
         "XP 经典圆润高对比",
         "Windows XP Luna Blue 风格：3px 圆润控件、四段实色玻璃渐变按钮、XP 经典蓝标题栏与 #316AC5 高对比选择态；字体回退 Tahoma。",
         false,
-        "avares://Fufucode.App/Styles/Skins/Luna.axaml",
-        "avares://Fufucode.App/Styles/Skins/LunaStyles.axaml");
+        "avares://FuFuCode.App/Styles/Skins/Luna.axaml",
+        "avares://FuFuCode.App/Styles/Skins/LunaStyles.axaml");
 
     private static readonly SkinDefinition LiquidGlassDefinition = new(
         SkinId.LiquidGlass, "liquidglass", "Liquid Glass",

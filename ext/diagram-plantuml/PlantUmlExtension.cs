@@ -3,9 +3,9 @@ using System.Globalization;
 using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.DiagramPlantUml;
+namespace FuFuCode.Extensions.DiagramPlantUml;
 
 /// <summary>PlantUML 图表扩展：向宿主贡献图表渲染器（纯本地），并提供状态面板。</summary>
 public sealed class PlantUmlExtension : IExtension

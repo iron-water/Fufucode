@@ -5,13 +5,13 @@
   "name": "交互终端",
   "description": "项目级交互式终端：ConPTY 原生 shell、备用屏与全屏 TUI、滚动区域、查找、选中复制、IME 与命令历史。",
   "category": "workspace",
-  "author": "Fufucode Team",
+  "author": "FuFuCode Team",
   "permissions": [
     "启动本机 shell 进程",
     "读写项目工作目录",
     "系统剪贴板"
   ],
   "faces": {
-    "app": "Fufucode.Extensions.Terminal.dll"
+    "app": "FuFuCode.Extensions.Terminal.dll"
   }
 }

@@ -251,7 +251,7 @@ export function DevToolsView() {
   return (
     <div className="scroll-y" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <strong>Fufucode F12 诊断 (零黄条 HAR + 组件透视)</strong>
+        <strong>FuFuCode F12 诊断 (零黄条 HAR + 组件透视)</strong>
         <div className="chip-row">
           <button className="btn-ghost" onClick={scan}>刷新</button>
           <button className="btn-ghost" onClick={async () => {
@@ -270,7 +270,7 @@ export function DevToolsView() {
             ].join("\n");
             const r = await rpc.panelCollect({ tabId, url: cleanUrl, kind: "F12 诊断", title: `HAR(${failures.length})`, content: txt });
             setStatus(r.ok ? r.message || "已发送" : "发送失败");
-          }}>送入 Fufucode</button>
+          }}>送入 FuFuCode</button>
         </div>
       </div>
       {status && <div className="banner-info">{status}</div>}

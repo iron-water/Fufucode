@@ -1,7 +1,7 @@
-using Fufucode.App.Abstractions;
-using Fufucode.Claude;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Claude;
 
-namespace Fufucode.Claude.Tests;
+namespace FuFuCode.Claude.Tests;
 
 /// <summary>
 /// 通过与假 CLI 子进程的真实 stdio 往返，验证 init 握手、打字机文本流、
@@ -13,7 +13,7 @@ internal static class ClaudeSessionTests
     {
         // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
         var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-        var fake = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakeClaude.dll");
+        var fake = Path.Combine(AppContext.BaseDirectory, "FuFuCode.FakeClaude.dll");
         checks.Check(File.Exists(fake), "假 CLI 夹具已构建");
         var scratch = Path.Combine(Path.GetTempPath(), "fufucode-claude-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
@@ -136,14 +136,14 @@ internal static class ClaudeSessionTests
         session.PermissionRequested += request => permission.TrySetResult(request);
         await session.SendAsync("write the file");
         var request = await permission.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        await session.RespondToPermissionAsync(request, ClaudePermissionDecision.Deny, "Denied by Fufucode");
+        await session.RespondToPermissionAsync(request, ClaudePermissionDecision.Deny, "Denied by FuFuCode");
         await settled.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         var finalTool = events.OfType<SessionEvent.BlockFinished>()
             .Select(e => e.FinalBlock).OfType<ToolCallBlock>().Last();
         checks.Equal(ToolCallStatus.Failed, finalTool.Status, "拒绝路径工具状态为 Failed");
         checks.Check(finalTool.IsErrorOutput, "拒绝路径标记错误输出，不静默吞掉");
-        checks.Equal("Denied by Fufucode", finalTool.Output, "拒绝理由进入工具输出");
+        checks.Equal("Denied by FuFuCode", finalTool.Output, "拒绝理由进入工具输出");
         checks.Equal("reject (host)", finalTool.StatusText, "拒绝路径保留 reject 决策");
         checks.Check(events.OfType<SessionEvent.ToolCallStatusChanged>()
             .Any(e => e.Status == ToolCallStatus.Failed), "拒绝路径发出失败状态事件");

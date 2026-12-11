@@ -3,7 +3,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 性能监控诊断包导出器：汇总统计、异常列表以及脱敏后的 perf/host/turns JSONL 原文打包为 zip。

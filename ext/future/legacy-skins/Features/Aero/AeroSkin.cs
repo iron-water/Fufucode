@@ -6,7 +6,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
 
-namespace Fufucode.App.Features.Skins.Aero;
+namespace FuFuCode.App.Features.Skins.Aero;
 
 /// <summary>
 /// Aero（Vista）皮肤模块的独立应用/释放入口。
@@ -17,9 +17,9 @@ namespace Fufucode.App.Features.Skins.Aero;
 /// </summary>
 public static class AeroSkin
 {
-    public const string TokenDictionaryUri = "avares://Fufucode.App/Styles/Skins/Aero/AeroTokens.axaml";
-    public const string CaptionDictionaryUri = "avares://Fufucode.App/Styles/Skins/Aero/AeroCaption.axaml";
-    public const string ScopedStylesUri = "avares://Fufucode.App/Styles/Skins/Aero/AeroStyles.axaml";
+    public const string TokenDictionaryUri = "avares://FuFuCode.App/Styles/Skins/Aero/AeroTokens.axaml";
+    public const string CaptionDictionaryUri = "avares://FuFuCode.App/Styles/Skins/Aero/AeroCaption.axaml";
+    public const string ScopedStylesUri = "avares://FuFuCode.App/Styles/Skins/Aero/AeroStyles.axaml";
 
     /// <summary>应用 Aero 资源与限定样式；可选同时挂接标题栏适配器（生产 CustomCaption）。</summary>
     public static AeroLease Apply(Control target, Border? caption = null, ThemeVariant? variant = null) =>
@@ -42,7 +42,7 @@ public static class AeroSkin
 /// </summary>
 public sealed class AeroLease : IDisposable
 {
-    private static readonly Uri BaseUri = new("avares://Fufucode.App/");
+    private static readonly Uri BaseUri = new("avares://FuFuCode.App/");
 
     private readonly Control _target;
     private readonly ResourceDictionary _tokens;

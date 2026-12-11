@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (-not $AssetsFiles) {
-    $AssetsFiles = @('src/Fufucode.App/obj/project.assets.json', 'src/Fufucode.Cli/obj/project.assets.json') |
+    $AssetsFiles = @('src/FuFuCode.App/obj/project.assets.json', 'src/FuFuCode.Cli/obj/project.assets.json') |
         ForEach-Object { Join-Path $repo $_ }
 }
 $destinationPath = [IO.Path]::GetFullPath($Destination)

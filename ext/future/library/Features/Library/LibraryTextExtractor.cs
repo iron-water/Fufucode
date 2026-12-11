@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 internal enum LibraryExtractionKind
 {

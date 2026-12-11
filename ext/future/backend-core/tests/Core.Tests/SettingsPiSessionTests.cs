@@ -1,7 +1,7 @@
 // 隔离存档：M6 设置经 Pi 启动路径应用到 FakePi 会话的回归（原 SettingsAndDiagnosticsTests.RunAsync 前半段）。
 using System.Text.Json;
-using Fufucode.Core;
-using Fufucode.Pi;
+using FuFuCode.Core;
+using FuFuCode.Pi;
 
 internal static class SettingsPiSessionTests
 {

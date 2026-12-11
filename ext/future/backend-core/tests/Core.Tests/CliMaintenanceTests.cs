@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Fufucode.Cli;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
+using FuFuCode.Cli;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
 internal static class CliMaintenanceTests
 {

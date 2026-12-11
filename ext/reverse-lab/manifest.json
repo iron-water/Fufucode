@@ -12,5 +12,5 @@
     "本机回环端口 17890（合规转译中继）",
     "读取/写入工作台内任务沙箱目录"
   ],
-  "fumo": "Fufucode.Extensions.ReverseLab.dll"
+  "fumo": "FuFuCode.Extensions.ReverseLab.dll"
 }

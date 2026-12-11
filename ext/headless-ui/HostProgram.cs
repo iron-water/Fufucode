@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
-namespace Fufucode.HeadlessUi;
+namespace FuFuCode.HeadlessUi;
 
 /// <summary>
 /// 独立无头 UI 宿主入口。安装版载荷只有本程序：App 程序集与原生库从桌面端安装目录解析
@@ -28,11 +28,11 @@ internal static class HostProgram
     private static string? ResolveAppDirectory()
     {
         var local = AppContext.BaseDirectory;
-        if (File.Exists(Path.Combine(local, "Fufucode.App.dll"))) return null;
+        if (File.Exists(Path.Combine(local, "FuFuCode.App.dll"))) return null;
         if (Environment.GetEnvironmentVariable(AppDirectoryVariable) is { Length: > 0 } configured)
             return Path.GetFullPath(configured);
         var installed = Path.GetFullPath(Path.Combine(local, "..", "..", "app"));
-        if (File.Exists(Path.Combine(installed, "Fufucode.App.dll"))) return installed;
+        if (File.Exists(Path.Combine(installed, "FuFuCode.App.dll"))) return installed;
         Console.Error.WriteLine("Desktop App was not found. Set " + AppDirectoryVariable + " to the App directory.");
         Environment.Exit(4);
         return null;

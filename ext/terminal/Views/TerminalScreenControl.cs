@@ -14,11 +14,11 @@ using Avalonia.Media;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Fufucode.Extensions.Terminal.Features.TerminalExperience;
-using Fufucode.Extensions.Terminal.Infrastructure;
-using Fufucode.Extensions.Terminal.ViewModels;
+using FuFuCode.Extensions.Terminal.Features.TerminalExperience;
+using FuFuCode.Extensions.Terminal.Infrastructure;
+using FuFuCode.Extensions.Terminal.ViewModels;
 
-namespace Fufucode.Extensions.Terminal.Views;
+namespace FuFuCode.Extensions.Terminal.Views;
 
 /// <summary>Native fixed-cell terminal surface. It renders the PTY's interpreted screen and bounded scrollback.</summary>
 public sealed class TerminalScreenControl : Control

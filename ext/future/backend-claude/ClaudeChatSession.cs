@@ -5,12 +5,12 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.App.Abstractions;
-using Fufucode.Claude;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Claude;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.Extensions.Claude;
+namespace FuFuCode.Extensions.Claude;
 
 /// <summary>
 /// Claude 会话门面：包装 ClaudeChatSessionAdapter，实现统一聊天契约 IChatSession、

@@ -1,0 +1,138 @@
+; 原生安装包（零 Node / 零外置 Agent 运行时）。
+; 独立 AppId、独立输出名、载荷目录 out\build-native（或框架依赖 build-native-slim）。
+; App、CLI、FUI 与 FumoHost 共用 cli\dotnet；默认插件位于安装根的 ext\。
+#define AppName "FuFuCode"
+#ifndef AppVersion
+#define AppVersion "0.1.0"
+#endif
+#ifndef OutName
+#define OutName "FuFuCode-Native-Setup"
+#endif
+; 载荷目录可切换：self-contained（build-native）或框架依赖瘦身版（build-native-slim）。
+#ifndef PayloadRoot
+#define PayloadRoot "build-native"
+#endif
+[Setup]
+AppId={{7C4D2E31-5B60-4F27-9F0E-2A6C1D8B3E54}
+AppName={#AppName}
+AppVersion={#AppVersion}
+; 独立的默认安装目录。
+DefaultDirName={localappdata}\Programs\FuFuCode Native
+DefaultGroupName=FuFuCode Native
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\..\out
+OutputBaseFilename={#OutName}
+Compression=lzma2
+SolidCompression=yes
+SetupLogging=yes
+ChangesEnvironment=yes
+UninstallDisplayIcon={app}\FuFuCode.exe
+DisableProgramGroupPage=yes
+[Files]
+Source: "..\..\out\{#PayloadRoot}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\..\out\{#PayloadRoot}\integrity-native.sha256.json"; DestDir: "{app}"
+[Icons]
+; 与全量包同约定：快捷方式起始目录是用户文档目录，不是 {app}。
+; 目标改 FuFuCode.exe（GUI 启动器）：有图标、无 cmd 黑框、Windows 当正经应用对待。
+Name: "{autoprograms}\FuFuCode Native"; Filename: "{app}\FuFuCode.exe"; WorkingDir: "{userdocs}"
+Name: "{autodesktop}\FuFuCode Native"; Filename: "{app}\FuFuCode.exe"; WorkingDir: "{userdocs}"; Tasks: desktopicon
+[Tasks]
+Name: "desktopicon"; Description: "Create desktop shortcut"; GroupDescription: "Shortcuts:"
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\fufucode"; ValueType: string; ValueData: "URL:FuFuCode Session"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\fufucode"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\fufucode\shell\open\command"; ValueType: string; ValueData: """{app}\app\FuFuCode.App.exe"" ""%1"""
+[Run]
+Filename: "{app}\FuFuCode.exe"; Description: "Launch FuFuCode"; Flags: postinstall nowait skipifsilent
+
+[Code]
+const
+  EnvironmentKey = 'Environment';
+  InstallerKey = 'Software\FuFuCode\Installer\Native';
+
+function CanonicalPathEntry(Value: String): String;
+begin
+  Result := Trim(Value);
+  if (Length(Result) >= 2) and (Result[1] = '"') and
+     (Result[Length(Result)] = '"') then
+    Result := Copy(Result, 2, Length(Result) - 2);
+  while (Length(Result) > 0) and (Result[Length(Result)] = '\') do
+    Delete(Result, Length(Result), 1);
+  Result := Lowercase(Result);
+end;
+
+{ 保留其他所有 PATH 项，包括空项与 %变量%。 }
+function RemovePathEntry(Value, Target: String; var Found: Boolean): String;
+var
+  Separator: Integer;
+  Entry: String;
+  HasEntry, More: Boolean;
+begin
+  Result := '';
+  Found := False;
+  HasEntry := False;
+  repeat
+    Separator := Pos(';', Value);
+    More := Separator > 0;
+    if More then begin
+      Entry := Copy(Value, 1, Separator - 1);
+      Delete(Value, 1, Separator);
+    end else
+      Entry := Value;
+    if CanonicalPathEntry(Entry) = CanonicalPathEntry(Target) then
+      Found := True
+    else begin
+      if HasEntry then Result := Result + ';';
+      Result := Result + Entry;
+      HasEntry := True;
+    end;
+  until not More;
+end;
+
+procedure AddOwnedPath(DirName, Marker: String);
+var
+  UserPath, EntryPath, Ignored: String;
+  Exists: Boolean;
+begin
+  EntryPath := ExpandConstant('{app}\') + DirName;
+  RegQueryStringValue(HKCU, EnvironmentKey, 'Path', UserPath);
+  Ignored := RemovePathEntry(UserPath, EntryPath, Exists);
+  if Exists then Exit; { 不接管已存在的 PATH 项，避免与全量包互相删除。 }
+  if UserPath <> '' then UserPath := UserPath + ';';
+  if RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', UserPath + EntryPath) then
+    RegWriteStringValue(HKCU, InstallerKey, Marker, EntryPath)
+  else
+    Log('Could not add to the user PATH: ' + EntryPath);
+end;
+
+procedure RemoveOwnedPath(DirName, Marker: String);
+var
+  UserPath, OwnedPath, UpdatedPath: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, InstallerKey, Marker, OwnedPath) then Exit;
+  if CanonicalPathEntry(OwnedPath) <> CanonicalPathEntry(ExpandConstant('{app}\') + DirName) then Exit;
+  RegQueryStringValue(HKCU, EnvironmentKey, 'Path', UserPath);
+  UpdatedPath := RemovePathEntry(UserPath, OwnedPath, Found);
+  if (not Found) or RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', UpdatedPath) then begin
+    RegDeleteValue(HKCU, InstallerKey, Marker);
+    RegDeleteKeyIfEmpty(HKCU, InstallerKey);
+  end else
+    Log('Could not remove the owned PATH entry: ' + OwnedPath);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then Exit;
+  AddOwnedPath('cli', 'CliPathAdded');
+  AddOwnedPath('fui', 'FuiPathAdded');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  RemoveOwnedPath('fui', 'FuiPathAdded');
+  RemoveOwnedPath('cli', 'CliPathAdded');
+end;

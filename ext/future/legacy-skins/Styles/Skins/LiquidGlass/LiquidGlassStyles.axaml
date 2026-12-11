@@ -12,7 +12,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:avaprimitives="using:Avalonia.Controls.Primitives"
-        xmlns:lg="using:Fufucode.App.Features.Skins.LiquidGlass">
+        xmlns:lg="using:FuFuCode.App.Features.Skins.LiquidGlass">
   <StyleInclude Source="../SkinShellStyles.axaml"/>
 
   <Style Selector="Window">

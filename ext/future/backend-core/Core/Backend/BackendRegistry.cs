@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 线程安全的内核注册表。重复注册同一标识会抛出，避免静默覆盖；

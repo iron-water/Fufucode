@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using Fufucode.Core;
-using Fufucode.Pi;
+using FuFuCode.Core;
+using FuFuCode.Pi;
 
 internal static class PiShutdownTests
 {

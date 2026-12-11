@@ -4,7 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 
-namespace Fufucode.Extensions.Terminal.Infrastructure;
+namespace FuFuCode.Extensions.Terminal.Infrastructure;
 
 public readonly record struct TerminalCell(
     string Text,

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Diagnostics;
 
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>Owns a single Pi connection. Command acknowledgement and run completion remain separate.</summary>
 public sealed class ChatSessionCoordinator : ISessionCoordinator, IExtensionUiSession
@@ -842,7 +842,7 @@ public sealed class ChatSessionCoordinator : ISessionCoordinator, IExtensionUiSe
         foreach (Action<T> observer in observers.GetInvocationList())
         {
             try { observer(value); }
-            catch (Exception error) { Debug.WriteLine($"Fufucode observer failed: {error}"); }
+            catch (Exception error) { Debug.WriteLine($"FuFuCode observer failed: {error}"); }
         }
     }
 

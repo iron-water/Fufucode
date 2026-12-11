@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 /// <summary>
 /// 资料库自有 SQLite 存储（&lt;libraryRoot&gt;/library.db）。

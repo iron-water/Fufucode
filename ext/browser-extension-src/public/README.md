@@ -1,6 +1,6 @@
-# Fufucode Browser Assistant (MV3)
+# FuFuCode Browser Assistant (MV3)
 
-Chrome / Edge MV3 浏览器协同驾驶舱扩展，统一连接 **Fufucode Desktop App**、**Fufucode FUI**、**CLI / 远程网关** 以及免端口 **Chrome Native Messaging** 本机直连模式。
+Chrome / Edge MV3 浏览器协同驾驶舱扩展，统一连接 **FuFuCode Desktop App**、**FuFuCode FUI**、**CLI / 远程网关** 以及免端口 **Chrome Native Messaging** 本机直连模式。
 
 ## 核心能力
 - **零静态 Content Script 污染**：`manifest.json` 零静态注入，所有页面覆层、录制器、Inspect Pro、Markdown 提取与反向代理脚本均按需动态注入。

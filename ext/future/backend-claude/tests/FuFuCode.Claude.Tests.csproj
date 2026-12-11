@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../ext/backend-claude/FuFuCode.Extensions.Claude.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../FuFuCode.FakeClaude/FuFuCode.FakeClaude.csproj" />
+  </ItemGroup>
+</Project>

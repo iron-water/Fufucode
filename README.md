@@ -1,15 +1,15 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/icon/icon-dark.svg" />
-  <img src="assets/icon/icon-light.svg" width="72" height="72" alt="Fufucode" />
+  <img src="assets/icon/icon-light.svg" width="72" height="72" alt="FuFuCode" />
 </picture>
 
-# Fufucode
+# FuFuCode
 
 **A local-first coding agent, terminal workbench, and extensible desktop environment powered by the pure-C# FUMO microkernel.**
 
-Give Fufucode a repository and any OpenAI-compatible, Anthropic Messages, or Google Gemini endpoint. Start a session in the **CLI**, continue interactively inside the **FUI** full-screen terminal workbench (with SIXEL graphics, KaTeX math, TikZ, 15 Mermaid diagram engines, and live diffs), or open the exact same shared **`FumoHost`** session in the **Avalonia Desktop App** with multi-zone docking, embedded WebView2 + browser-use automation, Chrome MV3 companion extension, isolated AutoDev task graphs, and deterministic Git/ReFS checkpoints.
+Give FuFuCode a repository and any OpenAI-compatible, Anthropic Messages, or Google Gemini endpoint. Start a session in the **CLI**, continue interactively inside the **FUI** full-screen terminal workbench (with SIXEL graphics, KaTeX math, TikZ, 15 Mermaid diagram engines, and live diffs), or open the exact same shared **`FumoHost`** session in the **Avalonia Desktop App** with multi-zone docking, embedded WebView2 + browser-use automation, Chrome MV3 companion extension, isolated AutoDev task graphs, and deterministic Git/ReFS checkpoints.
 
-**English** · [简体中文](README.zh-CN.md) · [Latest Releases](https://github.com/iron-water/Fufucode/releases) · [Third-Party Notices](THIRD-PARTY-NOTICES.md)
+**English** · [简体中文](README.zh-CN.md) · [Latest Releases](https://github.com/iron-water/FuFuCode/releases) · [Third-Party Notices](THIRD-PARTY-NOTICES.md)
 
 ---
 
@@ -35,32 +35,32 @@ Give Fufucode a repository and any OpenAI-compatible, Anthropic Messages, or Goo
 
 ## Architecture Overview
 
-Fufucode separates its core agent runtime, UI clients, background daemon, and extensions along strict lower-triangular dependency boundaries targeting **`.NET 11` (`net11.0`)**:
+FuFuCode separates its core agent runtime, UI clients, background daemon, and extensions along strict lower-triangular dependency boundaries targeting **`.NET 11` (`net11.0`)**:
 
 ```mermaid
 flowchart TB
     subgraph Heads["Interfaces & Host Processes"]
-        APP["Fufucode.App<br/>Avalonia 12.1.3 + WebView2"]
-        FUI["Fufucode.Fui (fui)<br/>SIXEL + CSharpMath + TUI"]
-        CLI["Fufucode.Cli (fufucode)<br/>Automation & Headless Entry"]
-        DAEMON["Fufucode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v2"]
+        APP["FuFuCode.App<br/>Avalonia 12.1.3 + WebView2"]
+        FUI["FuFuCode.Fui (fui)<br/>SIXEL + CSharpMath + TUI"]
+        CLI["FuFuCode.Cli (fufucode / ffc)<br/>Automation & Headless Entry"]
+        DAEMON["FuFuCode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v2"]
     end
 
     subgraph FeatureHosts["Feature & Extension Contracts"]
-        EXTUI["Fufucode.App.ExtensionUi<br/>Avalonia Extension Surface"]
-        AUTODEV["Fufucode.AutoDev<br/>SQLite Graph DAG + Worktree/ReFS"]
-        REVIEW["Fufucode.LocalReview<br/>Budgeted Blind Code Review"]
+        EXTUI["FuFuCode.App.ExtensionUi<br/>Avalonia Extension Surface"]
+        AUTODEV["FuFuCode.AutoDev<br/>SQLite Graph DAG + Worktree/ReFS"]
+        REVIEW["FuFuCode.LocalReview<br/>Budgeted Blind Code Review"]
     end
 
-    CORE["Fufucode.Core<br/>Session Persistence, SQLite Metadata, RemoteHostClient, ToolchainCatalog"]
-    IMG["Fufucode.Imaging<br/>SkiaSharp + Pure-C# Codecs + SIXEL"]
-    FUMO["Fufucode.Fumo<br/>Harness, Primitives, Security, Shadow Git, MCP, Skills"]
+    CORE["FuFuCode.Core<br/>Session Persistence, SQLite Metadata, RemoteHostClient, ToolchainCatalog"]
+    IMG["FuFuCode.Imaging<br/>SkiaSharp + Pure-C# Codecs + SIXEL"]
+    FUMO["FuFuCode.Fumo<br/>Harness, Primitives, Security, Shadow Git, MCP, Skills"]
 
     subgraph Microkernel["Pure-C# Agent Foundations"]
-        PROTO["Fufucode.Fumo.Protocols<br/>OpenAI / Responses / Anthropic / Gemini"]
-        SCRIPT["Fufucode.Fumo.Scripting<br/>Jint + LuaCSharp + Roslyn Budget Rewriter"]
-        KERNEL["Fufucode.Fumo.Kernel<br/>Zero-Dep Capabilities, Scheduler, Event Log, Bus"]
-        ABST["Fufucode.App.Abstractions<br/>Zero-Dep UI Session & Graph Contracts"]
+        PROTO["FuFuCode.Fumo.Protocols<br/>OpenAI / Responses / Anthropic / Gemini"]
+        SCRIPT["FuFuCode.Fumo.Scripting<br/>Jint + LuaCSharp + Roslyn Budget Rewriter"]
+        KERNEL["FuFuCode.Fumo.Kernel<br/>Zero-Dep Capabilities, Scheduler, Event Log, Bus"]
+        ABST["FuFuCode.App.Abstractions<br/>Zero-Dep UI Session & Graph Contracts"]
         REFS["vendor/FuFuReFS (net8.0)<br/>ReFS Block Cloning & POSIX Delete"]
     end
 
@@ -82,20 +82,20 @@ flowchart TB
 
 | Directory / Project | Role | Key Dependencies |
 | --- | --- | --- |
-| [`src/Fufucode.Fumo.Kernel/`](src/Fufucode.Fumo.Kernel/) | Zero-dependency microkernel: capability descriptors, effect flags, scheduler pools, JSONL event storage primitives, service registry, event bus | Pure BCL |
-| [`src/Fufucode.Fumo.Protocols/`](src/Fufucode.Fumo.Protocols/) | Native HTTP/SSE drivers for `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`, and `/models` catalog discovery | `Fumo.Kernel` |
-| [`src/Fufucode.Fumo.Scripting/`](src/Fufucode.Fumo.Scripting/) | Budget-guarded in-process tool execution (declarative JSON, `Jint`, `LuaCSharp`, Roslyn C# AST rewriter) + built-in Markdown skills | `Fumo.Kernel`, `Jint` `4.18.2`, `LuaCSharp` `0.5.8`, `Microsoft.CodeAnalysis.CSharp` `5.12.0` |
-| [`src/Fufucode.Fumo/`](src/Fufucode.Fumo/) | Full agent harness: 9 primitive tools, meta-tools, prefix-cached generation engine, compaction + `recall`, Shadow Git history, security evaluator, Windows write sandbox, MCP client, subagents | `Fumo.Kernel`, `Fumo.Protocols`, `Fumo.Scripting`, `FuFuReFS` |
-| [`src/Fufucode.Imaging/`](src/Fufucode.Imaging/) | Cross-platform image decoding (`PNG`, `JPEG`, `WebP`, `GIF`, `BMP`, `ICO`, `SVG`, `QOI`, `TGA`, `Netpbm`, `Farbfeld`, `Radiance HDR`, Windows WIC), model image normalization, SIXEL quantizer | `Fumo`, `SkiaSharp` `2.88.9`, `Svg.Skia` `4.0.0` |
-| [`src/Fufucode.App.Abstractions/`](src/Fufucode.App.Abstractions/) | UI-agnostic session interfaces, timeline rebuilders, harness contracts, Graph DTOs & gate policies | Pure BCL |
-| [`src/Fufucode.Core/`](src/Fufucode.Core/) | `AppDataLayout`, SQLite metadata store, `FumoHostClient`, WebSocket framing, `ExtensionCatalog`/`ExtensionRuntime` (`sdk: 2`), `ToolchainCatalog`, `BuildInfo`, browser relay bridge | `Fumo`, `App.Abstractions`, `Microsoft.Data.Sqlite` `11.0.0` |
-| [`src/Fufucode.App.ExtensionUi/`](src/Fufucode.App.ExtensionUi/) | Shared Avalonia extension surface (`UiExtensionRegistry`, `IWorkspacePage`, file preview plugins, export plugins, widgets) | `Core`, `Avalonia` `12.1.3`, `CommunityToolkit.Mvvm` `8.4.2` |
-| [`src/Fufucode.AutoDev/`](src/Fufucode.AutoDev/) | Persistent Graph DAG authority (`kernel.db`), role-pruned Graph MCP/host tools, isolated ReFS/Git worktree pool, managed validation & Git integration, blind review | `Core`, `App.Abstractions`, `Microsoft.Data.Sqlite` `11.0.0` |
-| [`src/Fufucode.LocalReview/`](src/Fufucode.LocalReview/) | Read-only Git snapshot capture, byte-budgeted blind review payload builder, freshness validation, line-verified findings & `v1` export | `Core`, `App.Abstractions` |
-| [`src/Fufucode.Daemon/`](src/Fufucode.Daemon/) | `FumoHost` single-instance localhost WebSocket server owning live sessions, resource pools, extension schedules, browser relay & autostart | `Core`, `Imaging` |
-| [`src/Fufucode.Cli/`](src/Fufucode.Cli/) | Headless CLI (`fufucode`) covering chat, sessions, approvals, settings, runtimes, extensions, Graph, browser relay, host lifecycle, updates & UI automation | `Core`, `AutoDev` |
-| [`src/Fufucode.Fui/`](src/Fufucode.Fui/) | Full-screen terminal workbench (`fui`) with differential surface rendering, 37 slash commands, Vim subset, LaTeX math, Mermaid, TikZ, Typst, charts, SIXEL graphics | `Core`, `Imaging`, `CSharpMath.SkiaSharp` `0.5.1` |
-| [`src/Fufucode.App/`](src/Fufucode.App/) | Desktop App (`Fufucode.App`) built with Avalonia Fluent v2 tokens, multi-dock & floating windows, WebView2 embedded browser + Browser-Use, tray, single-instance | `App.Abstractions`, `App.ExtensionUi`, `Core`, `AutoDev`, `LocalReview`, `WebView2` `1.0.4258.31` |
+| [`src/FuFuCode.Fumo.Kernel/`](src/FuFuCode.Fumo.Kernel/) | Zero-dependency microkernel: capability descriptors, effect flags, scheduler pools, JSONL event storage primitives, service registry, event bus | Pure BCL |
+| [`src/FuFuCode.Fumo.Protocols/`](src/FuFuCode.Fumo.Protocols/) | Native HTTP/SSE drivers for `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`, and `/models` catalog discovery | `Fumo.Kernel` |
+| [`src/FuFuCode.Fumo.Scripting/`](src/FuFuCode.Fumo.Scripting/) | Budget-guarded in-process tool execution (declarative JSON, `Jint`, `LuaCSharp`, Roslyn C# AST rewriter) + built-in Markdown skills | `Fumo.Kernel`, `Jint` `4.18.2`, `LuaCSharp` `0.5.8`, `Microsoft.CodeAnalysis.CSharp` `5.12.0` |
+| [`src/FuFuCode.Fumo/`](src/FuFuCode.Fumo/) | Full agent harness: 9 primitive tools, meta-tools, prefix-cached generation engine, compaction + `recall`, Shadow Git history, security evaluator, Windows write sandbox, MCP client, subagents | `Fumo.Kernel`, `Fumo.Protocols`, `Fumo.Scripting`, `FuFuReFS` |
+| [`src/FuFuCode.Imaging/`](src/FuFuCode.Imaging/) | Cross-platform image decoding (`PNG`, `JPEG`, `WebP`, `GIF`, `BMP`, `ICO`, `SVG`, `QOI`, `TGA`, `Netpbm`, `Farbfeld`, `Radiance HDR`, Windows WIC), model image normalization, SIXEL quantizer | `Fumo`, `SkiaSharp` `2.88.9`, `Svg.Skia` `4.0.0` |
+| [`src/FuFuCode.App.Abstractions/`](src/FuFuCode.App.Abstractions/) | UI-agnostic session interfaces, timeline rebuilders, harness contracts, Graph DTOs & gate policies | Pure BCL |
+| [`src/FuFuCode.Core/`](src/FuFuCode.Core/) | `AppDataLayout`, SQLite metadata store, `FumoHostClient`, WebSocket framing, `ExtensionCatalog`/`ExtensionRuntime` (`sdk: 2`), `ToolchainCatalog`, `BuildInfo`, browser relay bridge | `Fumo`, `App.Abstractions`, `Microsoft.Data.Sqlite` `11.0.0` |
+| [`src/FuFuCode.App.ExtensionUi/`](src/FuFuCode.App.ExtensionUi/) | Shared Avalonia extension surface (`UiExtensionRegistry`, `IWorkspacePage`, file preview plugins, export plugins, widgets) | `Core`, `Avalonia` `12.1.3`, `CommunityToolkit.Mvvm` `8.4.2` |
+| [`src/FuFuCode.AutoDev/`](src/FuFuCode.AutoDev/) | Persistent Graph DAG authority (`kernel.db`), role-pruned Graph MCP/host tools, isolated ReFS/Git worktree pool, managed validation & Git integration, blind review | `Core`, `App.Abstractions`, `Microsoft.Data.Sqlite` `11.0.0` |
+| [`src/FuFuCode.LocalReview/`](src/FuFuCode.LocalReview/) | Read-only Git snapshot capture, byte-budgeted blind review payload builder, freshness validation, line-verified findings & `v1` export | `Core`, `App.Abstractions` |
+| [`src/FuFuCode.Daemon/`](src/FuFuCode.Daemon/) | `FumoHost` single-instance localhost WebSocket server owning live sessions, resource pools, extension schedules, browser relay & autostart | `Core`, `Imaging` |
+| [`src/FuFuCode.Cli/`](src/FuFuCode.Cli/) | Headless CLI (`fufucode`, short alias `ffc`) covering chat, sessions, approvals, settings, runtimes, extensions, Graph, browser relay, host lifecycle, updates & UI automation | `Core`, `AutoDev` |
+| [`src/FuFuCode.Fui/`](src/FuFuCode.Fui/) | Full-screen terminal workbench (`fui`) with differential surface rendering, 37 slash commands, Vim subset, LaTeX math, Mermaid, TikZ, Typst, charts, SIXEL graphics | `Core`, `Imaging`, `CSharpMath.SkiaSharp` `0.5.1` |
+| [`src/FuFuCode.App/`](src/FuFuCode.App/) | Desktop App (`FuFuCode.App`) built with Avalonia Fluent v2 tokens, multi-dock & floating windows, WebView2 embedded browser + Browser-Use, tray, single-instance | `App.Abstractions`, `App.ExtensionUi`, `Core`, `AutoDev`, `LocalReview`, `WebView2` `1.0.4258.31` |
 | [`vendor/FuFuReFS/`](vendor/FuFuReFS/) | ReFS block-cloning (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) and fast bottom-up parallel deletion library (`net8.0`) | Pure BCL + Win32 P/Invoke |
 | [`ext/`](ext/) | 16 `sdk: 2` / companion extensions (headless host modules, Avalonia panels, headless UI runner, Chrome/Edge MV3 companion, Magpie plugin) | `Private="false"` host-shared refs |
 | [`tools/`](tools/) | Native Windows C binaries: in-process `hostfxr` launcher (`host.c`) supporting atomic `current.txt` pointers + GUI/console subsystem dispatcher (`fufucode.c`) | MinGW / MSVC + `windows.h` |
@@ -106,8 +106,8 @@ flowchart TB
 
 | Platform | Package / Entry | Bundled Runtime | Notes |
 | --- | --- | --- | --- |
-| **Windows x64 (Latest)** | [`v2.2.0` Releases](https://github.com/iron-water/Fufucode/releases/tag/v2.2.0) — `Fufucode-Native-Setup.exe` / `FufucodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `Fufucode-2.2.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui` and `fufucode`. |
-| **Linux x64 (Latest Major)** | [`v2.0.0` Releases](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0) — `Fufucode-2.0.0-linux-x64.tar.gz` | **`.NET 10`** (v2.0.0 archive) / **`.NET 11`** when built from `main` | No `sudo` required (`./fufucode-linux-x64/install.sh` installs to `~/.local/lib/fufucode` & links `~/.local/bin/{fufucode,fui}`). Desktop App requires a graphical session; CLI/FUI work headless. Requires x86-64-v2+ on x64. |
+| **Windows x64 (Latest)** | [`v2.2.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.2.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `FuFuCode-2.2.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui` and `fufucode`. |
+| **Linux x64 (Latest Major)** | [`v2.0.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`** (v2.0.0 archive) / **`.NET 11`** when built from `main` | No `sudo` required (`./fufucode-linux-x64/install.sh` installs to `~/.local/lib/fufucode` & links `~/.local/bin/{fufucode,fui}`). Desktop App requires a graphical session; CLI/FUI work headless. Requires x86-64-v2+ on x64. |
 
 - **External dependencies**:
   - **Git** is required on `PATH` for FUMO shadow workspace checkpoints and Git worktree forks.
@@ -121,7 +121,7 @@ flowchart TB
 
 ### 1. Configure an Endpoint (FUI, Desktop, or CLI)
 
-Supported protocols: **OpenAI Chat Completions** (`openai-completions`), **OpenAI Responses** (`openai-responses`), **Anthropic Messages** (`anthropic-messages`), and **Google Gemini** (`google-generative-ai`). Fufucode does not supply models.
+Supported protocols: **OpenAI Chat Completions** (`openai-completions`), **OpenAI Responses** (`openai-responses`), **Anthropic Messages** (`anthropic-messages`), and **Google Gemini** (`google-generative-ai`). FuFuCode does not supply models.
 
 **In FUI**:
 ```sh
@@ -136,7 +136,9 @@ fufucode settings set endpoint '{"providerName":"local","baseUrl":"http://127.0.
 fufucode status --json
 ```
 
-**In Desktop App**: Launch `Fufucode.exe` -> **Settings → Models / Network & endpoints**.
+CLI commands also answer to the short alias **`ffc`** (`ffc status --json`, `ffc chat`) — same binary, less typing.
+
+**In Desktop App**: Launch `FuFuCode.exe` -> **Settings → Models / Network & endpoints**.
 
 ### 2. Everyday Workflows
 
@@ -206,7 +208,7 @@ All tools declare explicit `CapabilityDescriptor` metadata (`ToolEffect` flags, 
 
 ## Security, Permissions & Sandboxing
 
-Fufucode follows a **geek-tool explicit-responsibility baseline** while providing strict, composable defense layers:
+FuFuCode follows a **geek-tool explicit-responsibility baseline** while providing strict, composable defense layers:
 
 - **Execution Modes & 4-Tier Approval Ladder (`ApprovalLevel`)**:
   - `plan`: Read-only mode (`PermissionMode.Plan`); blocks all non-`PlanSafe` tools inside `ProductionToolDispatcher`.
@@ -227,7 +229,7 @@ Fufucode follows a **geek-tool explicit-responsibility baseline** while providin
 
 ## Dynamic Extensibility: Scripting, Skills & MCP
 
-### 1. Four In-Process Scripted Tool Languages (`Fufucode.Fumo.Scripting`)
+### 1. Four In-Process Scripted Tool Languages (`FuFuCode.Fumo.Scripting`)
 
 Layered with strict precedence: `session` > `<project>/.fumo/tools/*.json` (trusted projects only) > `<dataRoot>/tools/*.json`. Scripts communicate strictly via JSON (`input` and return values; `service("kernel"|"events")` and `emit(topic, json)` only when declared in the manifest). After **3 consecutive failures** in a generation, a script tool is automatically disabled until remounted or reloaded.
 
@@ -238,14 +240,14 @@ Layered with strict precedence: `session` > `<project>/.fumo/tools/*.json` (trus
 | **`lua`** | `LuaCSharp` `0.5.8` | Instruction, memory, depth & clock hooks | Zero standard libraries (`io`, `os`, `package`, `debug`, `load`, coroutines stripped); auto-generates EmmyLua annotations |
 | **`csharp`** | Roslyn `Microsoft.CodeAnalysis.CSharp` `5.12.0` (C# 15) | Same budget caps injected into loops/methods via `BudgetRewriter` | Compiles `ICSharpTool` against strict AST/type whitelist (`string`, primitives, `Math`, `JsonDocument`, `IScriptServices`); bans `unsafe`, `lock`, `try`, `goto`, lambdas, `dynamic`, extra types; no extra ALC overhead (`fumo.dyn.<name>.g<gen>.v<attempt>`); requires `ModelGrant.SessionCSharp` |
 
-See the built-in [Tool Authoring Skill](src/Fufucode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md) (`scaffold` -> `test` -> `mount` -> `call`).
+See the built-in [Tool Authoring Skill](src/FuFuCode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md) (`scaffold` -> `test` -> `mount` -> `call`).
 
 ### 2. Markdown Skills & Built-in Skill Pack
 
 - **Resolution precedence**: `session` > `<project>/.fumo/skills` > `.agents/skills` / `.claude/skills` (trusted projects & ancestors) > `~/.fumo/skills` / `~/.agents/skills` / `~/.claude/skills` > built-in `<app>/skills`.
 - **Built-in skills**:
-  - [`fumo-plugin-author`](src/Fufucode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md) — workflow & safety rules for dynamic JSON/JS/Lua/C# tools.
-  - [`rich-rendering`](src/Fufucode.Fumo.Scripting/skills/rich-rendering/SKILL.md) — compact syntax reference for FUI GFM+ tables, colors, chemical/LaTeX/Typst formulas, TikZ, 15 Mermaid diagrams, Graphviz, Vega-Lite, WaveDrom, Plot, Venn/UpSet, sized images, and `<audio>` cards.
+  - [`fumo-plugin-author`](src/FuFuCode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md) — workflow & safety rules for dynamic JSON/JS/Lua/C# tools.
+  - [`rich-rendering`](src/FuFuCode.Fumo.Scripting/skills/rich-rendering/SKILL.md) — compact syntax reference for FUI GFM+ tables, colors, chemical/LaTeX/Typst formulas, TikZ, 15 Mermaid diagrams, Graphviz, Vega-Lite, WaveDrom, Plot, Venn/UpSet, sized images, and `<audio>` cards.
 
 ### 3. Model Context Protocol (`McpGateway`)
 
@@ -266,13 +268,13 @@ See the built-in [Tool Authoring Skill](src/Fufucode.Fumo.Scripting/skills/fumo-
 | `anthropic-messages` | `{baseUrl}/v1/messages` | `anthropic-version: 2023-06-01`, top-level `cache_control: {type:"ephemeral"}`, `eager_input_streaming`, raw thinking `ProviderState` replay | Adaptive `output_config.effort` (Claude 4.6+/5/Fable/Mythos) or `thinking.budget_tokens` (`4k`–`48k` for 3.7/4.x) |
 | `google-generative-ai` | `{root}/models/{model}:streamGenerateContent?alt=sse` | Default `/v1beta`, `google_search` grounding tool, `thoughtSignature` `ProviderState` replay | `thinkingConfig.includeThoughts` + `thinkingBudget` (`2048`–`32768`) |
 
-- **Credential chain**: Windows Credential Manager (`Fufucode.CompatibleEndpoint.<ENV>`) -> process environment variable -> Magpie local loopback gateway (`http://127.0.0.1:3425/v1` with `MAGPIE_API_KEY`, managed cleanly via [`ext/fufu-magpie`](ext/fufu-magpie/README.md)). Model discovery probes `GET /models` via `ModelCatalogClient`.
+- **Credential chain**: Windows Credential Manager (`FuFuCode.CompatibleEndpoint.<ENV>`) -> process environment variable -> Magpie local loopback gateway (`http://127.0.0.1:3425/v1` with `MAGPIE_API_KEY`, managed cleanly via [`ext/fufu-magpie`](ext/fufu-magpie/README.md)). Model discovery probes `GET /models` via `ModelCatalogClient`.
 
 ---
 
 ## Shared Host Daemon (`FumoHost`)
 
-All clients (`App`, `FUI`, `CLI`, and AutoDev headless workers) talk to a single per-user, per-data-root `FumoHost.exe` daemon (`src/Fufucode.Daemon`):
+All clients (`App`, `FUI`, `CLI`, and AutoDev headless workers) talk to a single per-user, per-data-root `FumoHost.exe` daemon (`src/FuFuCode.Daemon`):
 
 - **Transport & Locking**: Exclusive `host.lock` + `<dataRoot>/host/endpoint.json` (`Pid`, `Port`, `Token`, `Protocol=2`, `Epoch`, `StartedAtUtc`). Binds strictly to `127.0.0.1`, accepts only `/fumohost/v1` WebSocket upgrades with constant-time Bearer token check, and rejects browser `Origin` headers (`403`).
 - **Seamless Reconnect**: Maintains a `4096`-frame ring buffer (`4–32 MiB` adaptive byte cap) per live session (`HubSession`) so FUI `/update relaunch`, CLI attach, or App restarts resume without breaking active turns.
@@ -282,7 +284,7 @@ All clients (`App`, `FUI`, `CLI`, and AutoDev headless workers) talk to a single
 
 ## Interfaces: Desktop App, FUI & CLI
 
-### Desktop App (`src/Fufucode.App`)
+### Desktop App (`src/FuFuCode.App`)
 
 - **Fluent v2 & Native Chrome**: Built on Avalonia `12.1.3` + `SkiaSharp` `3.119.4` + `LiveMarkdown.Avalonia` `2.4.3`, custom 48 px titlebar (`SessionIsland` header pill), Mica translucency support, and configurable `MemoryProfile` (software raster fallback & GPU cache bounds).
 - **Flexible Workbench**: 3 collapsible dock regions (`Left`, `Right`, `Bottom` with animated transitions & narrow-screen overlay drawers), drag-out **Floating Windows** (single tab or entire dock region, optional `Topmost`, persistent bounds), multi-window shared live session (`window.new` / `window.session`), integrated **Side Chat** (`sidechat` page with 1-click promotion to main session), and **Scratch Workspace** mode.
@@ -290,13 +292,13 @@ All clients (`App`, `FUI`, `CLI`, and AutoDev headless workers) talk to a single
 - **21 Settings Categories (23 Sub-Pages)** & **Command Palette (`Ctrl+K` / `Ctrl+Shift+P`)**: Searches actions, open sessions across projects, and settings categories; default global bindings include `Ctrl+P` (files), `Ctrl+J` (bottom dock), `Alt+Left` (back), plus dedicated `Terminal` and `Browser` scopes. Single-instance activation and system tray (`CloseToTray`, session switcher, accent palette).
 - **Embedded WebView2 Browser & Memory Governor**: Isolated per-tab `CoreWebView2Controller` hosts inside native HWND containers, capped by `BrowserMemoryGovernor` (`3` hot tabs, `500 MB` budget, `2m` suspend / `5m` discard). Protected by multi-layer `BrowserSiteRules` (`allow`/`approval`/`block`), `EnableFullCdpAccess` opt-in, `ScreenshotMode`, and interactive confirmation before sensitive clicks (`submit`/`buy`/`pay`/`delete`) or `Enter` keys.
 
-### Terminal Workbench — FUI (`src/Fufucode.Fui`)
+### Terminal Workbench — FUI (`src/FuFuCode.Fui`)
 
-A standalone full-screen terminal IDE (`fui.exe`) documented in full in [`src/Fufucode.Fui/README.md`](src/Fufucode.Fui/README.md):
+A standalone full-screen terminal IDE (`fui.exe`) documented in full in [`src/FuFuCode.Fui/README.md`](src/FuFuCode.Fui/README.md):
 - **Rendering**: Differential `TerminalSurface` at 80 ms animation cadence; CJK width-aware GFM tables with `||`/`^^` spans and inline formulas; alerts, footnotes, TOC, collapsible `<details>`, syntax-highlighted code blocks; **2x SSAA LaTeX** (`CSharpMath.SkiaSharp`) + mhchem `\ce{...}` + bounded macros; **Typst**; **pure-C# TikZ**; all **15 Mermaid** diagram kinds; built-in vector/Unicode **Graphviz DOT, Vega-Lite, Plot, Mindmap, WaveDrom, Relation, Decision Tree, Venn, UpSet** charts; **SIXEL (240-color Floyd-Steinberg) & half-block images** across 15+ formats (`PNG`, `JPEG`, `WebP`, `GIF`, `SVG/SVGZ`, `QOI`, `TGA`, `HDR`, `DDS`, Windows WIC `HEIC`/`AVIF`/`JXL`/`RAW`); and `<audio>`/`*.wav` RIFF cards.
 - **Workflow & Keys**: Multi-tab sessions with background wake indicators; 37 slash commands (`/connect`, `/mode`, `/model`, `/thinking`, `/resume [tree]`, `/fork`, `/move`, `/compact`, `/kernel [reload|rollback]`, `/capabilities`, `/extensions`, `/steer`, `/queue`, `/jobs`, `/diff`, `/attach`, `/paste`, `/transcript`, `/copy`, `/retry`, `/history`, `/tools`, `/plan`, `/context`, `/panel`, `/settings`, `/doctor [terminal]`, `/update`, `/math-syntax`, `/math-size`, `/quit`, etc.); configurable Enter-to-newline vs Enter-to-send profiles; 17 rebindable chords + built-in **Vim** subset (`Normal`/`Insert`); `@path` `Tab` attachment, `Ctrl+Space` local word completion, `:shortcode:` emoji completion, kill ring, OSC 8 hyperlinks, OSC 52 clipboard, and OSC 777/9/BEL alerts.
 
-### Command-Line Interface (`src/Fufucode.Cli`)
+### Command-Line Interface (`src/FuFuCode.Cli`)
 
 `fufucode` supports interactive REPL, piped CI diffs, JSON automation, and cross-process control (exit codes: `0` ok, `2` usage/arg error, `3` runtime error, `130` canceled):
 
@@ -325,7 +327,7 @@ fufucode ui <subcommand>             snapshot | screenshot | invoke | click | fo
 
 ## AutoDev Graph, FuFuReFS & Independent Review
 
-### Persistent Task Graph & Workspace Isolation (`src/Fufucode.AutoDev` + `vendor/FuFuReFS`)
+### Persistent Task Graph & Workspace Isolation (`src/FuFuCode.AutoDev` + `vendor/FuFuReFS`)
 
 - **Authority & Roles**: Persists per-project DAG state in `<dataRoot>/auto-dev/rebirth/<sha12>/kernel.db` (SQLite v3), orchestrating `ProjectLead`, `ScopeLead`, and `Executor` agents across `27` host-delegated Graph tools (`GraphMcpServer` stdio JSON-RPC or `FumoHost` tool bridge, pruned by role). Includes structured Notify/Request mailboxes, supervision gates, and measured reorganization.
 - **Zero-Copy Workspace Pool**: Each ticket execution forks an isolated workspace via `WorkspaceService`. On a Windows **ReFS Dev Drive**, `DevDriveHistory` + `WorkspacePool` leverage **`FuFuReFS.ReFS.CloneDirectory`** (same-volume CoW block cloning, automatic baseline rotation every `4000` ops, warm base pool, and POSIX bottom-up parallel `ReFS.DeleteDirectory`). Non-Dev-Drive NTFS and Linux transparently fall back to detached `git worktree` clones.
@@ -334,7 +336,7 @@ fufucode ui <subcommand>             snapshot | screenshot | invoke | click | fo
   2. `GraphDevelopmentHost` checks user permission gates, runs fingerprinted `ManagedValidation`, merges into `refs/heads/autodev/integrated` under `autodev-integration.lock` inside an external temporary worktree (`auto-dev/integration/integration-<txId>`), re-validates on the merged tree, and creates repair tickets automatically on conflicts. Final branch publication requires separate user `publicationGate` approval.
   3. **Independent Verification**: When `gates.independentReview` triggers, AutoDev launches a **fresh, tool-blind `FumoHost` session** (`ToolEffect.None`, `ModelGrant.None`, `BlockAllTools: true`, single turn, optional cross-model requirement) fed strictly with immutable goal/acceptance criteria, validation `ContractHash`, and complete unified `git diff`.
 
-### Local Review (`src/Fufucode.LocalReview`)
+### Local Review (`src/FuFuCode.LocalReview`)
 
 Read-only diff review engine supporting `Workspace`, `Staged`, `Commit`, and `Range` scopes:
 - Captures immutable bytes via `GitDiffSnapshot.CaptureRangeAsync` under strict UTF-8 budgets (`PerFileLimitBytes = 64 KiB`, `TotalLimitBytes = 512 KiB`, `ReserveBytes = 8 KiB`); omitted files are tracked in `UnreviewedPaths` (`ScopeFullySent == false` blocks clean pass claims).
@@ -344,8 +346,8 @@ Read-only diff review engine supporting `Workspace`, `Staged`, `Commit`, and `Ra
 
 ## `sdk: 2` Extension Ecosystem (`ext/`)
 
-Fufucode uses a unified **`sdk: 2`** plugin contract (`manifest.json` + `IExtension` + LIFO `IExtensionScope` cleanup):
-- **Core vs UI Split**: Headless `fumo` assemblies load in `FumoHost` (never referencing `Avalonia` or terminal types); cross-platform settings and dashboards use pure-data contracts (`ExtensionSettingsSection`, `ExtensionPanel`); desktop-only canvases ship optional `faces.app` assemblies via `Fufucode.App.ExtensionUi`; standalone CLI tools expose `bin` + `command`. Host assemblies (`Fufucode.*`, `Avalonia.*`, `Jint`, `Lua`, `Roslyn`, `WebView2`, `Sqlite`) are stripped from plugin payloads by `plugins-catalog.psd1`.
+FuFuCode uses a unified **`sdk: 2`** plugin contract (`manifest.json` + `IExtension` + LIFO `IExtensionScope` cleanup):
+- **Core vs UI Split**: Headless `fumo` assemblies load in `FumoHost` (never referencing `Avalonia` or terminal types); cross-platform settings and dashboards use pure-data contracts (`ExtensionSettingsSection`, `ExtensionPanel`); desktop-only canvases ship optional `faces.app` assemblies via `FuFuCode.App.ExtensionUi`; standalone CLI tools expose `bin` + `command`. Host assemblies (`FuFuCode.*`, `Avalonia.*`, `Jint`, `Lua`, `Roslyn`, `WebView2`, `Sqlite`) are stripped from plugin payloads by `plugins-catalog.psd1`.
 
 | Folder | Extension ID | Version | Entrypoints | Purpose |
 | --- | --- | --- | --- | --- |
@@ -363,8 +365,8 @@ Fufucode uses a unified **`sdk: 2`** plugin contract (`manifest.json` + `IExtens
 | [`ext/sketch`](ext/sketch/) | `tool.sketch` | `1.0.0` | `faces.app` | Composer-integrated drawing canvas (`SketchCanvas`) attaching PNG sketches to multimodal prompts |
 | [`ext/speech`](ext/speech/) | `service.speech-synthesis` | `1.0.0` | `fumo` | Windows SAPI TTS (`SAPI.SpVoice`) with rate/volume controls and pause/resume/stop playback |
 | [`ext/terminal`](ext/terminal/) | `workspace.terminal` | `2.0.1` | `faces.app` | Integrated ConPTY terminal dock page with TUI alternate-screen support, IME, search, and copy |
-| [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `Fufucode Browser Assistant` | `2.1.0` | Chrome/Edge MV3 | Side panel + 3-pane tab console, zero static content scripts, Chrome Native Messaging (`sh.fufucode.browser`) + pairing relay, Inspect Pro, F12 capture, Teach recorder + GIF export ([README](ext/browser-extension-mv3/README.md)) |
-| [`ext/fufu-magpie`](ext/fufu-magpie/) | `fufu-magpie` | `0.2.0` | Magpie JS agent | Syncs Magpie gateway model & effort into Fufucode's shared `settings.json` ([README](ext/fufu-magpie/README.md)) |
+| [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `FuFuCode Browser Assistant` | `2.1.0` | Chrome/Edge MV3 | Side panel + 3-pane tab console, zero static content scripts, Chrome Native Messaging (`sh.fufucode.browser`) + pairing relay, Inspect Pro, F12 capture, Teach recorder + GIF export ([README](ext/browser-extension-mv3/README.md)) |
+| [`ext/fufu-magpie`](ext/fufu-magpie/) | `fufu-magpie` | `0.2.0` | Magpie JS agent | Syncs Magpie gateway model & effort into FuFuCode's shared `settings.json` ([README](ext/fufu-magpie/README.md)) |
 
 *(Legacy/experimental third-party backend prototypes and theme experiments live isolated in `ext/future/` and are excluded from builds, solution files, and release packages.)*
 
@@ -378,11 +380,12 @@ Windows installs and release archives share a single `.NET 11` runtime across al
 
 ```text
 <InstallRoot>/
-├── Fufucode.exe                  # GUI/CLI trampoline (tools/fufucode-launcher/fufucode.c)
-├── Fufucode.cmd / .ps1           # Shell wrappers
+├── FuFuCode.exe                  # GUI/CLI trampoline (tools/fufucode-launcher/fufucode.c)
+├── FuFuCode.cmd / .ps1           # Shell wrappers
 ├── cli/
-│   ├── Fufucode.Cli.exe          # In-process hostfxr loader (tools/fufucode-dotnet-host/host.c)
-│   ├── fufucode.exe
+│   ├── FuFuCode.Cli.exe          # In-process hostfxr loader (tools/fufucode-dotnet-host/host.c)
+│   ├── fufucode.exe              # Same binary, long CLI name
+│   ├── ffc.exe / ffc.cmd         # Same binary, short CLI alias
 │   └── dotnet/                   # Single shared .NET 11 runtime
 ├── fui/
 │   ├── fui.exe                   # Reads current.txt atomically
@@ -393,7 +396,7 @@ Windows installs and release archives share a single `.NET 11` runtime across al
 │   ├── current.txt               # -> versions\<id>\FumoHost.dll
 │   └── versions/<id>/
 ├── app/
-│   ├── Fufucode.App.exe + dlls   # ReadyToRun, untrimmed for runtime extension safety
+│   ├── FuFuCode.App.exe + dlls   # ReadyToRun, untrimmed for runtime extension safety
 │   ├── build-info.json
 │   └── extensions/browser-extension-mv3/
 ├── ext/<plugin-id>/              # Top-level extensions shared equally by App, FUI & CLI
@@ -401,7 +404,7 @@ Windows installs and release archives share a single `.NET 11` runtime across al
 └── integrity-native.sha256.json
 ```
 
-Both `host.c` and `fufucode.c` support an optional `data-root.txt` beside `<InstallRoot>` (overriding `FUFUCODE_DATA_ROOT`) for portable deployments, falling back to `%LOCALAPPDATA%\Fufucode` on Windows or `$XDG_DATA_HOME/Fufucode` (`~/.local/share/Fufucode`) on Linux.
+Both `host.c` and `fufucode.c` support an optional `data-root.txt` beside `<InstallRoot>` (overriding `FUFUCODE_DATA_ROOT`) for portable deployments, falling back to `%LOCALAPPDATA%\FuFuCode` on Windows or `$XDG_DATA_HOME/FuFuCode` (`~/.local/share/FuFuCode`) on Linux.
 
 ### User Data Root (`<dataRoot>`)
 
@@ -431,23 +434,23 @@ Both `host.c` and `fufucode.c` support an optional `data-root.txt` beside `<Inst
 ### Prerequisites
 
 - **Core build**: [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) (`11.0.100+`, [`global.json`](global.json)) and **Git**.
-- **Tests & packaging**: **PowerShell 7 (`pwsh`)**; MinGW (`gcc` + `windres`) or MSVC Build Tools (`cl` + `rc`) for native C host wrappers; **Inno Setup 6** for `Fufucode-Native-Setup.exe`; **Bun** (`ext/browser-extension-src`) and **Node.js** (`ext/fufu-magpie`) for JS extension builds/tests.
+- **Tests & packaging**: **PowerShell 7 (`pwsh`)**; MinGW (`gcc` + `windres`) or MSVC Build Tools (`cl` + `rc`) for native C host wrappers; **Inno Setup 6** for `FuFuCode-Native-Setup.exe`; **Bun** (`ext/browser-extension-src`) and **Node.js** (`ext/fufu-magpie`) for JS extension builds/tests.
 
 ### Build & Run from Source
 
 ```sh
-git clone https://github.com/iron-water/Fufucode.git
-cd Fufucode
+git clone https://github.com/iron-water/FuFuCode.git
+cd FuFuCode
 
 # Full solution build (core, desktop, FUI, CLI, daemon, all 16 active extensions, and tests)
-dotnet build Fufucode.sln -c Release
+dotnet build FuFuCode.sln -c Release
 
 # CLI smoke check (zero model calls)
-dotnet run --project src/Fufucode.Cli -- status --json
+dotnet run --project src/FuFuCode.Cli -- status --json
 
 # Start interactive FUI or Desktop App against current repository
-dotnet run --project src/Fufucode.Fui -- --project .
-dotnet run --project src/Fufucode.App
+dotnet run --project src/FuFuCode.Fui -- --project .
+dotnet run --project src/FuFuCode.App
 
 # Build all plugins or package decoupled Windows/Linux native artifacts
 dotnet build build/Plugins.Build.csproj -c Release
@@ -463,10 +466,10 @@ Most test projects are standalone executables using isolated temporary directori
 pwsh -NoProfile -File scripts/test-offline.ps1
 
 # Run a single suite without rebuilding
-pwsh -NoProfile -File scripts/test-offline.ps1 -NoBuild -Suite Fufucode.Security.Tests
+pwsh -NoProfile -File scripts/test-offline.ps1 -NoBuild -Suite FuFuCode.Security.Tests
 
 # Run embedded Avalonia headless Desktop UI self-test suite
-dotnet run --project tests/Fufucode.App.SelfTest -c Release -- --selftest
+dotnet run --project tests/FuFuCode.App.SelfTest -c Release -- --selftest
 
 # Build & test browser extension and Magpie plugin
 (cd ext/browser-extension-src && bun run typecheck && bun run build && bun test)

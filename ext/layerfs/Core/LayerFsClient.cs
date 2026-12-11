@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
-namespace Fufucode.Extensions.LayerFs;
+namespace FuFuCode.Extensions.LayerFs;
 
 public sealed record LayerFsSettings
 {

@@ -1,7 +1,7 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$AppVersion,
     [Parameter(Mandatory = $true)][string]$OutName,
-    [string]$IssName = 'Fufucode-Native.iss',
+    [string]$IssName = 'FuFuCode-Native.iss',
     [string]$PackageRoot,
     # 原生渠道的载荷目录名（相对 out/）；框架依赖瘦身版用 build-native-slim。
     [string]$PayloadRoot,

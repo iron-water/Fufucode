@@ -1,7 +1,7 @@
-using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Diagnostics;
+using FuFuCode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>页面统一的数据来源：把记录器快照转成 <see cref="SpanRecord"/>。</summary>
 internal sealed class PerfSource(PerfRecorder recorder, IPerfContextSource? contextSource = null)

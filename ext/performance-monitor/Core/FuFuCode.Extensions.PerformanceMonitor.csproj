@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>FuFuCode.Extensions.PerformanceMonitor</AssemblyName>
+    <RootNamespace>FuFuCode.Extensions.PerformanceMonitor</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\manifest.json" Link="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.PerformanceMonitor.Avalonia" />
+    <InternalsVisibleTo Include="FuFuCode.PerformanceMonitor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 无头核心包只依赖 Core契约，不携带 Avalonia，也不重复复制宿主程序集。 -->
+    <ProjectReference Include="../../../src/FuFuCode.Core/FuFuCode.Core.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+</Project>

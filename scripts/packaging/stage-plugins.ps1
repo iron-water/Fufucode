@@ -24,13 +24,13 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $catalog = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'plugins-catalog.psd1')
 $hostPatterns = @($catalog.HostStripPatterns)
 
-if (!('Fufucode.PluginPayloadCopier' -as [type])) {
+if (!('FuFuCode.PluginPayloadCopier' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace Fufucode
+namespace FuFuCode
 {
     public static class PluginPayloadCopier
     {
@@ -102,13 +102,13 @@ namespace Fufucode
                 else if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
                 {
                     if (stripAllPdbs) continue;
-                    if (!name.StartsWith("Fufucode.", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (name.StartsWith("Fufucode.Extensions.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
+                    if (!name.StartsWith("FuFuCode.", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.StartsWith("FuFuCode.Extensions.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
                     if (MatchesPrefix(name, hostPrefixes)) continue;
                 }
                 else
                 {
-                    if (name.StartsWith("Fufucode.Extensions.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
+                    if (name.StartsWith("FuFuCode.Extensions.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
                     if (!keep.Contains(name) && MatchesPrefix(name, hostPrefixes)) continue;
                 }
 
@@ -157,13 +157,13 @@ function Copy-LeanPluginPayload {
     }
     $keepArray = $allKeep.ToArray()
 
-    [Fufucode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly)
+    [FuFuCode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly)
     foreach ($extraDll in $extraDlls) {
         $extraDir = $OutputByDll[$extraDll]
         if ([string]::IsNullOrWhiteSpace($extraDir) -or !(Test-Path -LiteralPath $extraDir -PathType Container)) {
             throw "未找到插件 $($Entry.Id) 的附加程序集编译输出目录（$extraDll）。"
         }
-        [Fufucode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly)
+        [FuFuCode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly)
     }
 
     $projDir = Split-Path (Join-Path $root $Entry.Project) -Parent
@@ -282,7 +282,7 @@ if ($IncludeLocal -and ![string]::IsNullOrWhiteSpace($AppStageDir)) {
         $entryPrefix = [IO.Path]::GetFileNameWithoutExtension($localEntry.Dll) + '.*'
         # 本机插件自带宿主没有的授权组件（Avalonia.Controls.PdfViewer / Documents / Charts / TreeDataGrid 等），
         # 不能套 HostStripPatterns 一律删除，否则载荷装不上、运行期直接 FileNotFound。
-        # 只删宿主载荷里确实有同名文件的部分（宿主程序集先由默认加载上下文解析）和别的 Fufucode.* 宿主程序集；
+        # 只删宿主载荷里确实有同名文件的部分（宿主程序集先由默认加载上下文解析）和别的 FuFuCode.* 宿主程序集；
         # $AppStageDir 既可能是安装根（app/ 在其下），也可能就是 app 目录。
         $hostBase = if (Test-Path -LiteralPath (Join-Path $AppStageDir 'app') -PathType Container) {
             Join-Path $AppStageDir 'app'
@@ -292,7 +292,7 @@ if ($IncludeLocal -and ![string]::IsNullOrWhiteSpace($AppStageDir)) {
         Get-ChildItem -LiteralPath $localOut -File |
             Where-Object {
                 $_.Name -ne 'manifest.json' -and $_.Name -notlike $entryPrefix -and
-                ($_.Name -like 'Fufucode.*' -or
+                ($_.Name -like 'FuFuCode.*' -or
                  (Test-Path -LiteralPath (Join-Path $hostBase $_.Name)))
             } |
             Remove-Item -Force

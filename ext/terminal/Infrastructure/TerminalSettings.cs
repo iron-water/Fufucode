@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Fufucode.Extensions.Terminal.Infrastructure;
+namespace FuFuCode.Extensions.Terminal.Infrastructure;
 
 /// <summary>
 /// 终端插件的持久化设置。由插件自己读写，宿主不感知具体字段；
@@ -113,8 +113,8 @@ public static class ShellProfiles
     /// 与 FUMO run_command 共用 Core 的解释器目录，安装位置探测只有一份。</summary>
     public static string? Resolve(ShellProfile profile)
     {
-        if (Fufucode.Core.Shell.CommandShells.FindExecutable(profile.Id) is { } known) return known;
-        if (Fufucode.Core.Shell.CommandShells.Find(profile.Id) is not null) return null;
+        if (FuFuCode.Core.Shell.CommandShells.FindExecutable(profile.Id) is { } known) return known;
+        if (FuFuCode.Core.Shell.CommandShells.Find(profile.Id) is not null) return null;
         return Path.IsPathRooted(profile.FileName) && File.Exists(profile.FileName) ? profile.FileName : null;
     }
 

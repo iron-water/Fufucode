@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>
 /// 按会话配置创建 RPC 客户端。Core 不感知可执行文件、参数与凭据；

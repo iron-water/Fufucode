@@ -2,7 +2,7 @@
 Runs the solution's executable regression suites without live model probes.
 Runs on Windows and Linux; requires .NET 11 and Git. Logs include explicit skipped probe projects.
 Examples: pwsh scripts/test-offline.ps1
-          pwsh scripts/test-offline.ps1 -NoBuild -Suite Fufucode.Security.Tests
+          pwsh scripts/test-offline.ps1 -NoBuild -Suite FuFuCode.Security.Tests
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug',
@@ -29,14 +29,14 @@ if ((Test-Path -LiteralPath $docsDir) -and (Test-Path -LiteralPath (Join-Path $d
     & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'generate-records-index.ps1') -Check
     if ($LASTEXITCODE -ne 0) { throw '记录索引过期：运行 pwsh scripts/generate-records-index.ps1' }
 }
-$projects = [regex]::Matches((Get-Content (Join-Path $root 'Fufucode.sln') -Raw),
+$projects = [regex]::Matches((Get-Content (Join-Path $root 'FuFuCode.sln') -Raw),
     '"(tests\\[^"\r\n]+\.csproj)"') | ForEach-Object { Join-Path $root $_.Groups[1].Value }
 $excluded = @{
-    'Fufucode.App.Graph.Integration.Tests' = 'Live model/project integration requires explicit opt-in.'
-    'Fufucode.App.SelfTest' = 'Desktop self-test host with real-window suites; run on demand.'
+    'FuFuCode.App.Graph.Integration.Tests' = 'Live model/project integration requires explicit opt-in.'
+    'FuFuCode.App.SelfTest' = 'Desktop self-test host with real-window suites; run on demand.'
 }
 if (!$IsWindows) {
-    $excluded['Fufucode.LayerFs.Tests'] = 'LayerFs is a Windows + WSL2 plugin.'
+    $excluded['FuFuCode.LayerFs.Tests'] = 'LayerFs is a Windows + WSL2 plugin.'
 }
 $known = @($projects | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
 foreach ($name in $Suite) {
@@ -44,19 +44,19 @@ foreach ($name in $Suite) {
 }
 if (!$NoBuild) {
     $buildArgs = if ($ArtifactsPath) { @('--artifacts-path', $ArtifactsPath) } else { @() }
-    & dotnet build (Join-Path $root 'Fufucode.sln') -c $Configuration --nologo -m:1 @buildArgs *> (Join-Path $output 'build.log')
+    & dotnet build (Join-Path $root 'FuFuCode.sln') -c $Configuration --nologo -m:1 @buildArgs *> (Join-Path $output 'build.log')
     if ($LASTEXITCODE -ne 0) { throw "Build failed; see $output/build.log" }
 }
 
 # A global.json SDK path is not used by a standalone apphost or by fixtures built outside the repo.
-$dotnetRoot = & dotnet msbuild (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -nologo -getProperty:NetCoreRoot
+$dotnetRoot = & dotnet msbuild (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
 if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) { throw 'Cannot locate the selected .NET SDK.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
 $hostExeName = "FumoHost$(if ($IsWindows) { '.exe' })"
 $hostExePath = if ($ArtifactsPath) {
-    Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/Fufucode.Daemon/$($Configuration.ToLowerInvariant())/$hostExeName"
+    Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.Daemon/$($Configuration.ToLowerInvariant())/$hostExeName"
 } else {
-    Join-Path $root "src/Fufucode.Daemon/bin/$Configuration/net11.0/$hostExeName"
+    Join-Path $root "src/FuFuCode.Daemon/bin/$Configuration/net11.0/$hostExeName"
 }
 $results = [System.Collections.Generic.List[object]]::new()
 foreach ($project in $projects) {
@@ -90,7 +90,7 @@ foreach ($project in $projects) {
         $start.Environment['DOTNET_ROOT'] = $dotnetRoot
         $start.Environment["DOTNET_ROOT_$arch"] = $dotnetRoot
         $start.Environment['PATH'] = $dotnetRoot + [IO.Path]::PathSeparator + $env:PATH
-        if ($name -eq 'Fufucode.Fui.Tests') {
+        if ($name -eq 'FuFuCode.Fui.Tests') {
             # These rendering fixtures exercise color terminals even when the CI runner is a dumb pipe.
             $start.Environment.Remove('NO_COLOR') | Out-Null
             $start.Environment['TERM'] = 'xterm-256color'
@@ -105,7 +105,7 @@ foreach ($project in $projects) {
         foreach ($key in @('FUFUCODE_REAL_MODEL_TEST', 'FUFUCODE_REAL_PERSISTENCE_MODEL_TEST', 'FUFUCODE_TEST_SHUSHENG_API_KEY')) {
             $start.Environment.Remove($key) | Out-Null
         }
-        if ($name -eq 'Fufucode.NativeCore.Tests') { $start.ArgumentList.Add('--all') }
+        if ($name -eq 'FuFuCode.NativeCore.Tests') { $start.ArgumentList.Add('--all') }
         $process = [Diagnostics.Process]::Start($start)
         $process.StandardInput.Close()
         $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -131,11 +131,11 @@ foreach ($project in $projects) {
 if ($Suite.Count -eq 0) {
     if ($IsWindows) {
         $wsExe = if ($ArtifactsPath) {
-            Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/Fufucode.GraphDevelopmentHost.Git.Tests/$($Configuration.ToLowerInvariant())/Fufucode.GraphDevelopmentHost.Git.Tests.exe"
+            Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.GraphDevelopmentHost.Git.Tests/$($Configuration.ToLowerInvariant())/FuFuCode.GraphDevelopmentHost.Git.Tests.exe"
         } else {
-            Join-Path $root "tests/Fufucode.GraphDevelopmentHost.Git.Tests/bin/$Configuration/net11.0/Fufucode.GraphDevelopmentHost.Git.Tests.exe"
+            Join-Path $root "tests/FuFuCode.GraphDevelopmentHost.Git.Tests/bin/$Configuration/net11.0/FuFuCode.GraphDevelopmentHost.Git.Tests.exe"
         }
-        $wsLog = Join-Path $output 'Fufucode.GraphDevelopmentHost.Git.Tests.Workspace.log'
+        $wsLog = Join-Path $output 'FuFuCode.GraphDevelopmentHost.Git.Tests.Workspace.log'
         $wsTimer = [Diagnostics.Stopwatch]::StartNew()
         $wsStatus = 'Failed'; $wsExit = $null; $wsProc = $null
         try {
@@ -150,7 +150,7 @@ if ($Suite.Count -eq 0) {
             $wsStart.Environment['DOTNET_ROOT'] = $dotnetRoot
             $wsStart.Environment["DOTNET_ROOT_$arch"] = $dotnetRoot
             $wsStart.Environment['PATH'] = $dotnetRoot + [IO.Path]::PathSeparator + $env:PATH
-            $wsStart.Environment['FUFUCODE_DATA_ROOT'] = Join-Path $output 'data/Fufucode.Workspace.Offline'
+            $wsStart.Environment['FUFUCODE_DATA_ROOT'] = Join-Path $output 'data/FuFuCode.Workspace.Offline'
             $wsStart.Environment['FUFUCODE_TEST_ROOT'] = $fixtures
             $wsStart.Environment['FUFUCODE_GIT_TEST_ROOT'] = $fixtures
             $wsStart.ArgumentList.Add('--workspace')
@@ -169,10 +169,10 @@ if ($Suite.Count -eq 0) {
             if ($wsProc) { $wsProc.Dispose() }
         }
         $results.Add([pscustomobject]@{
-            Suite = 'Fufucode.GraphDevelopmentHost.Git.Tests (--workspace)'; Status = $wsStatus; ExitCode = $wsExit
+            Suite = 'FuFuCode.GraphDevelopmentHost.Git.Tests (--workspace)'; Status = $wsStatus; ExitCode = $wsExit
             Seconds = [math]::Round($wsTimer.Elapsed.TotalSeconds, 2); Log = $wsLog; FixtureRoot = $fixtures
         })
-        Write-Host "Fufucode.GraphDevelopmentHost.Git.Tests (--workspace) : $wsStatus (exit $wsExit)"
+        Write-Host "FuFuCode.GraphDevelopmentHost.Git.Tests (--workspace) : $wsStatus (exit $wsExit)"
     }
     $scriptSuites = @(
         @{ Name = 'ext.fufu-magpie'; Tool = 'node'; Args = @('--test', 'ext/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = $root; Probe = (Join-Path $root 'ext/fufu-magpie/tests/fufucode.agent.test.js') },

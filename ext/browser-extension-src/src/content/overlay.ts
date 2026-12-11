@@ -77,7 +77,7 @@ declare global {
     frameEl = mk("div", "frame");
     barEl = mk("div", "pill");
     const dot = mk("span", "dot");
-    barTxt = mk("span", "", "Fufucode 正在操作…");
+    barTxt = mk("span", "", "FuFuCode 正在操作…");
     grpEl = mk("span", "grp");
     stopBtn = mk("button", "stop", "停止");
     stopBtn.type = "button";
@@ -354,7 +354,7 @@ declare global {
   }
 
   const api = {
-    showWorking(label = "Fufucode 正在操作…", g?: string) {
+    showWorking(label = "FuFuCode 正在操作…", g?: string) {
       working = true; needsYou = false; ensureHost();
       barTxt.textContent = label; grpEl.textContent = g || ""; grpEl.style.display = g ? "inline-block" : "none"; refresh();
     },

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Avalonia;
 using SkiaSharp;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     internal sealed class LiquidGlassBackdropSnapshot : IDisposable
     {

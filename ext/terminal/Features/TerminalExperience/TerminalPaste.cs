@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Fufucode.Extensions.Terminal.Features.TerminalExperience;
+namespace FuFuCode.Extensions.Terminal.Features.TerminalExperience;
 
 internal static class TerminalPaste
 {

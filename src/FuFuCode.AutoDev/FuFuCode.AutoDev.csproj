@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../FuFuCode.App.Abstractions/FuFuCode.App.Abstractions.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FuFuCode.App.Graph.Domain.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.App.Graph.Organization.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.GraphDevelopmentHost.Git.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.App" />
+    <InternalsVisibleTo Include="FuFuCode.Cli" />
+    <InternalsVisibleTo Include="FuFuCode.App.Ui1.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.App.Graph.Integration.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Daemon.Tests" />
+  </ItemGroup>
+</Project>

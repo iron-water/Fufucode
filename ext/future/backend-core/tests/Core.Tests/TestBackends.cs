@@ -1,8 +1,8 @@
-using Fufucode.Core;
-using Fufucode.Extensions.Claude;
-using Fufucode.Extensions.Codex;
-using Fufucode.Extensions.Dsh;
-using Fufucode.Pi;
+using FuFuCode.Core;
+using FuFuCode.Extensions.Claude;
+using FuFuCode.Extensions.Codex;
+using FuFuCode.Extensions.Dsh;
+using FuFuCode.Pi;
 
 internal static class TestBackends
 {

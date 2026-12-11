@@ -10,5 +10,5 @@
     "官方 CLI 进程",
     "网络访问"
   ],
-  "fumo": "Fufucode.Extensions.Codex.dll"
+  "fumo": "FuFuCode.Extensions.Codex.dll"
 }

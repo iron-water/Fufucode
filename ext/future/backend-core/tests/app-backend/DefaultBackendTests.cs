@@ -1,10 +1,10 @@
 using System;
 using System.IO;
-using Fufucode.App.Features.Backend;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
+using FuFuCode.App.Features.Backend;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.App.Backend.Tests;
+namespace FuFuCode.App.Backend.Tests;
 
 /// <summary>全局默认后端（NativeCSharp 为原生核心，四后端为插件）的存取与持久化。</summary>
 internal static class DefaultBackendTests

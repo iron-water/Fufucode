@@ -14,7 +14,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SkiaSharp;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     internal static class LiquidGlassBackdropProvider
     {

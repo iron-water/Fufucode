@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-namespace Fufucode.Core.Runtimes;
+namespace FuFuCode.Core.Runtimes;
 
 /// <summary>
 /// Windows Hypervisor Platform capability probe used by the optional NVX plugin.

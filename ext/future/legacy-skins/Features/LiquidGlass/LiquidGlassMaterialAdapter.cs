@@ -5,7 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Styling;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>
     /// 内容层卡片的 Standard Material（HIG Materials §1.3：thin/regular 材质用模糊+鲜明度

@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Fufucode.Extensions.Terminal.Features.TerminalExperience;
+namespace FuFuCode.Extensions.Terminal.Features.TerminalExperience;
 
 /// <summary>Rules for moving clipboard text into the per-tab command draft (never straight into the shell).</summary>
 public static class TerminalInputDraft

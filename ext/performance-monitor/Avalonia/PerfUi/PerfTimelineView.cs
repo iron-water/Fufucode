@@ -4,9 +4,9 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 共享时间轴的轨道视图：每个 span 按真实起止时间落到轨道上，点击条选中并交给检查器。
@@ -174,13 +174,13 @@ internal sealed class PerfTimelineView : Control
 
         // 实时渲染指标属于当前进程；历史回合不应冒用当前 FPS 与累计掉帧。
         var hasRender = turn.Outcome == "running" &&
-                        Fufucode.Core.Diagnostics.Perf.FufuRenderDiagnostics.HasSamples &&
-                        Fufucode.Core.Diagnostics.Perf.FufuRenderDiagnostics.IsFresh(TimeSpan.FromSeconds(5));
-        var dropped = hasRender ? Fufucode.Core.Diagnostics.Perf.FufuRenderDiagnostics.DroppedFrames : 0;
+                        FuFuCode.Core.Diagnostics.Perf.FufuRenderDiagnostics.HasSamples &&
+                        FuFuCode.Core.Diagnostics.Perf.FufuRenderDiagnostics.IsFresh(TimeSpan.FromSeconds(5));
+        var dropped = hasRender ? FuFuCode.Core.Diagnostics.Perf.FufuRenderDiagnostics.DroppedFrames : 0;
         // 探针在 FUFU 进程内；本进程无样本时标记未采集，不把默认帧率当成实测值。
         var label = hasRender
-            ? $"Live2D {Fufucode.Core.Diagnostics.Perf.FufuRenderDiagnostics.CurrentFps:0.0} FPS · " +
-              $"{Fufucode.Core.Diagnostics.Perf.FufuRenderDiagnostics.LastFrameTimeMs:0.1} ms"
+            ? $"Live2D {FuFuCode.Core.Diagnostics.Perf.FufuRenderDiagnostics.CurrentFps:0.0} FPS · " +
+              $"{FuFuCode.Core.Diagnostics.Perf.FufuRenderDiagnostics.LastFrameTimeMs:0.1} ms"
             : "渲染帧率未采集";
         DrawText(context, label, left + 4, top + 7, 9, MutedBrush, clipped: true);
 

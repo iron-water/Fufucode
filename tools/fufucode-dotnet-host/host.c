@@ -1,4 +1,4 @@
-/* Fufucode shared-runtime .NET host (in-process via hostfxr_main_startupinfo).
+/* FuFuCode shared-runtime .NET host (in-process via hostfxr_main_startupinfo).
  *
  * Layered layout: CLI (bottom layer) owns cli\dotnet; App and FUI share ..\cli\dotnet.
  * Runtime resolution priority:
@@ -8,8 +8,8 @@
  *   4. DOTNET_ROOT / DOTNET_ROOT_X64 / Registry / %ProgramFiles%\dotnet (slim/dev fallback)
  *
  * Compile-time options:
- *   FUFUCODE_TARGET_DLL              wide literal, e.g. L"Fufucode.Cli.dll"
- *   FUFUCODE_GUI_HOST                WinMain GUI subsystem (Fufucode.App.exe)
+ *   FUFUCODE_TARGET_DLL              wide literal, e.g. L"FuFuCode.Cli.dll"
+ *   FUFUCODE_GUI_HOST                WinMain GUI subsystem (FuFuCode.App.exe)
  *   FUFUCODE_ALLOW_CURRENT_POINTER   read <exeDir>\current.txt -> versions\<id>\<target>.dll
  *
  * Compiles cleanly with both MSVC (cl.exe) and MinGW (gcc -municode).
@@ -25,7 +25,7 @@
 #include <wchar.h>
 
 #ifndef FUFUCODE_TARGET_DLL
-#define FUFUCODE_TARGET_DLL L"Fufucode.Cli.dll"
+#define FUFUCODE_TARGET_DLL L"FuFuCode.Cli.dll"
 #endif
 
 typedef int32_t (__cdecl *hostfxr_main_startupinfo_fn)(
@@ -47,7 +47,7 @@ static int dir_exists_w(const wchar_t *path) {
 
 static void show_error(const wchar_t *msg) {
 #ifdef FUFUCODE_GUI_HOST
-    MessageBoxW(NULL, msg, L"Fufucode", MB_ICONERROR | MB_OK);
+    MessageBoxW(NULL, msg, L"FuFuCode", MB_ICONERROR | MB_OK);
 #else
     fwprintf(stderr, L"fufucode: %ls\n", msg);
 #endif

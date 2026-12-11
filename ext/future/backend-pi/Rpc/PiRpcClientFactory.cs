@@ -1,6 +1,6 @@
-using Fufucode.Core;
+using FuFuCode.Core;
 
-namespace Fufucode.Pi;
+namespace FuFuCode.Pi;
 
 /// <summary>
 /// Pi/OMP RPC 进程的工厂：把 Core 组装的 <see cref="BackendProcessSpec"/> 翻译为

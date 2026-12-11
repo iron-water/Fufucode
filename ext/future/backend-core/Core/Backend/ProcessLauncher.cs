@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 跨平台进程启动器：规范化 Windows 平台对 .cmd / .bat（需通过 comspec /c 启动）

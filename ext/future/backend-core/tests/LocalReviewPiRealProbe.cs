@@ -1,11 +1,11 @@
 using System.Text;
 using System.Text.Json;
-using Fufucode.App.Abstractions.Automation;
-using Fufucode.App.Integration;
-using Fufucode.Core;
-using Fufucode.Core.Features.LocalReview;
+using FuFuCode.App.Abstractions.Automation;
+using FuFuCode.App.Integration;
+using FuFuCode.Core;
+using FuFuCode.Core.Features.LocalReview;
 
-namespace Fufucode.LocalReview.Tests;
+namespace FuFuCode.LocalReview.Tests;
 
 /// <summary>
 /// Opt-in real model probe for the local review path, explicitly pinned to the free
@@ -13,7 +13,7 @@ namespace Fufucode.LocalReview.Tests;
 /// It answers one question only: does the review module's transport, terminal-state check and strict
 /// parser actually work against a real harness? A model answer is never treated as proof of review
 /// quality, and "no findings" is never reported as "code is correct".
-/// Usage: dotnet run --project tests/Fufucode.LocalReview.Tests -c Release -- --real-probe
+/// Usage: dotnet run --project tests/FuFuCode.LocalReview.Tests -c Release -- --real-probe
 /// Nothing here touches a user repository: the probe builds its own temporary git fixture.
 /// </summary>
 internal static class RealProbe

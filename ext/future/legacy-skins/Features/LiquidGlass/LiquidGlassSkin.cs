@@ -8,7 +8,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>
     /// iOS 液态玻璃皮肤的独立应用/释放入口（vendored from AeroSkin 先例）。
@@ -18,8 +18,8 @@ namespace Fufucode.App.Features.Skins.LiquidGlass
     /// </summary>
     public static class LiquidGlassSkin
     {
-        public const string TokenDictionaryUri = "avares://Fufucode.App/Styles/Skins/LiquidGlass/LiquidGlassTokens.axaml";
-        public const string ScopedStylesUri = "avares://Fufucode.App/Styles/Skins/LiquidGlass/LiquidGlassStyles.axaml";
+        public const string TokenDictionaryUri = "avares://FuFuCode.App/Styles/Skins/LiquidGlass/LiquidGlassTokens.axaml";
+        public const string ScopedStylesUri = "avares://FuFuCode.App/Styles/Skins/LiquidGlass/LiquidGlassStyles.axaml";
 
         /// <summary>应用 LiquidGlass 资源与限定样式；可选同时批量挂接窗口 chrome 面板。</summary>
         public static LiquidGlassLease Apply(Control target, ThemeVariant? variant = null, bool attachChrome = true) =>
@@ -47,7 +47,7 @@ namespace Fufucode.App.Features.Skins.LiquidGlass
     /// </summary>
     public sealed class LiquidGlassLease : IDisposable
     {
-        private static readonly Uri BaseUri = new("avares://Fufucode.App/");
+        private static readonly Uri BaseUri = new("avares://FuFuCode.App/");
 
         private readonly Control _target;
         private readonly ResourceDictionary _tokens;

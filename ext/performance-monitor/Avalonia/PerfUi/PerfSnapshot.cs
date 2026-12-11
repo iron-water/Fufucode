@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using Avalonia.Media;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Diagnostics;
+using FuFuCode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>一次刷新用到的只读数据快照。构建在后台线程，UI 只读取不可变列表。</summary>
 internal sealed class PerfSnapshot

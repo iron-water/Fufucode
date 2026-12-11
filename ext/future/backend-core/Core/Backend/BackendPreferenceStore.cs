@@ -3,7 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>全局后端偏好。默认内核为 Pi，与方案 B 的「全局默认」一致。</summary>
 public sealed record BackendPreference(int Version = 1, EngineId DefaultBackend = EngineId.NativeCSharp);

@@ -5,12 +5,12 @@
   "name": "草图绘制",
   "description": "在聊天输入栏中打开轻量草图编辑器，绘制后作为图片附件发送给模型。",
   "category": "tool",
-  "author": "Fufucode Team",
+  "author": "FuFuCode Team",
   "permissions": [
     "图片输入能力",
     "临时 PNG 导出"
   ],
   "faces": {
-    "app": "Fufucode.Extensions.Sketch.dll"
+    "app": "FuFuCode.Extensions.Sketch.dll"
   }
 }

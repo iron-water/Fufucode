@@ -1,7 +1,7 @@
 using System;
 using Avalonia;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>
     /// 二阶阻尼弹簧 m·x'' + c·x' + k·(x − target) = 0（Apple Liquid Glass 规范 §3.4：

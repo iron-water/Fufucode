@@ -1,7 +1,7 @@
-using Fufucode.App.Features.Extensions;
-using Fufucode.Core.Extensions;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.Terminal;
+namespace FuFuCode.Extensions.Terminal;
 
 /// <summary>交互终端的 App 部件：登记终端停靠页，设置存于扩展数据目录。</summary>
 public sealed class TerminalExtension : IExtension

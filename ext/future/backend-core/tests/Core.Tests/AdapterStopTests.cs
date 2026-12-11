@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
-using Fufucode.App.Abstractions;
-using Fufucode.Core;
-using Fufucode.Pi;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Core;
+using FuFuCode.Pi;
 
 internal static class AdapterStopTests
 {

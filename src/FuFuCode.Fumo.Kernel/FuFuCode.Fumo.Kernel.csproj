@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FUMO 纯微内核（零第三方 NuGet 依赖、零工程引用、纯 .NET BCL）：
+    记录（事件日志 + IWorkspaceHistory 契约）、呈现（按代渲染 + 前缀冻结）、
+    执行（CapabilityBus + 资源锁/容量池调度器 + Agent 循环）、授权（三方权限表 + 回滚种子）、
+    连接（KernelServices + KernelEventBus）与协议无关模型契约（IPureModelClient / SSE 基座）。
+    可直接作为独立通用 Agent SDK 最小核对外嵌入。
+  -->
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>FuFuCode.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

@@ -1,4 +1,4 @@
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 public enum UserExtensionLoadFailureKind { MissingPath, PiStartupFailure }
 

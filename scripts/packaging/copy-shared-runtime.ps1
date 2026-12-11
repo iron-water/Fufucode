@@ -104,7 +104,7 @@ if ($VerifyOnly) {
 
 # global.json can select a repo-local SDK even when dotnet on PATH is an older system host.
 # Ask the same SDK that publishes the CLI; this also resolves symlinks on Unix.
-$cliProject = Join-Path $PSScriptRoot '../../src/Fufucode.Cli/Fufucode.Cli.csproj'
+$cliProject = Join-Path $PSScriptRoot '../../src/FuFuCode.Cli/FuFuCode.Cli.csproj'
 $dotnetRoot = & dotnet msbuild $cliProject -nologo -getProperty:NetCoreRoot
 if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) {
     throw "无法定位发布 CLI 的 .NET SDK 运行时目录：$dotnetRoot"

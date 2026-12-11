@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FuFuCode.App.Settings.Tests</AssemblyName>
+    <RootNamespace>FuFuCode.App.Settings.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
+    <!-- 进程内真实宿主：验证扩展详情页与图表预览经宿主协议的整条链路。 -->
+    <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
+  </ItemGroup>
+</Project>

@@ -2,9 +2,9 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Fufucode.App.Abstractions;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
 internal static class ClaudeBackendIntegrationTests
 {
@@ -30,7 +30,7 @@ internal static class ClaudeBackendIntegrationTests
         Directory.CreateDirectory(scratch);
         var layout = new AppDataLayout(Path.Combine(scratch, "data"));
 
-        var fakeClaude = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakeClaude.dll");
+        var fakeClaude = Path.Combine(AppContext.BaseDirectory, "FuFuCode.FakeClaude.dll");
         Check(File.Exists(fakeClaude), "FakeClaude 夹具存在");
 
         // 1. 可用性与守卫测试

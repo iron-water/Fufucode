@@ -1,9 +1,9 @@
 using System;
 using System.Linq;
-using Fufucode.App.Features.Backend;
-using Fufucode.Core.Backend;
+using FuFuCode.App.Features.Backend;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.App.Backend.Tests;
+namespace FuFuCode.App.Backend.Tests;
 
 /// <summary>会话后端平滑切换：重绑执行引擎并保留时间线与消息历史。</summary>
 internal static class SessionSwitchTests

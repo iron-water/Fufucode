@@ -146,7 +146,7 @@ export function initScheduleListener(onRun: (wf: ShortcutWorkflow) => Promise<vo
     if (!sc?.schedule?.enabled) return;
     let ok = false;
     try {
-      await notifyUser("Fufucode 定时任务触发", `/${sc.slash} · ${sc.title}`, 1);
+      await notifyUser("FuFuCode 定时任务触发", `/${sc.slash} · ${sc.title}`, 1);
       await onRun(sc);
       sc.schedule.lastRunMs = Date.now();
       sc.schedule.lastError = undefined;

@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 
-namespace Fufucode.Claude;
+namespace FuFuCode.Claude;
 
 public sealed record ClaudeStreamOptions(
     string ExecutablePath,

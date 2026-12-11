@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.Nvx;
+namespace FuFuCode.Extensions.Nvx;
 
 /// <summary>
 /// NVX 沙箱扩展。NVX/OpenVMM 载荷由统一 runtime/nvx 工具链提供，不随默认 Core 分发。

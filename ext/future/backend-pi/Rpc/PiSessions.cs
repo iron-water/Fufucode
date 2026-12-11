@@ -1,6 +1,6 @@
-using Fufucode.Core;
+using FuFuCode.Core;
 
-namespace Fufucode.Pi;
+namespace FuFuCode.Pi;
 
 /// <summary>
 /// Pi/OMP 会话的便捷组合：把 PiRpcOptions 适配为 Core 的 IRpcClientFactory 并构造协调器/适配器。

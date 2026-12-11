@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 会话绑定的后端身份。会话切换后端时只改 <see cref="Engine"/>，

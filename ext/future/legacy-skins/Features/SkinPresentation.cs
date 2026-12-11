@@ -6,7 +6,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 
-namespace Fufucode.App.Features.Skins;
+namespace FuFuCode.App.Features.Skins;
 
 /// <summary>
 /// 单套皮肤的呈现文案：<see cref="Summary"/> 是允许内联在页面上的一行短标签，

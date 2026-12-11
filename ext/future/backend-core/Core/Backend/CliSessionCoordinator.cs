@@ -4,9 +4,9 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.App.Abstractions;
+using FuFuCode.App.Abstractions;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 外部 CLI 的通用状态投影、历史查询和维护门禁；模型目录由插件提供。

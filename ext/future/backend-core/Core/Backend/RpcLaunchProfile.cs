@@ -1,4 +1,4 @@
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>
 /// 内置 RPC 后端（Pi / OMP）的启动画像。

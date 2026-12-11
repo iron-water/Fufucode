@@ -4,9 +4,9 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ComputerUse;
+namespace FuFuCode.Extensions.ComputerUse;
 
 /// <summary>屏幕截图区域（像素）；null 表示截取全部虚拟屏幕。</summary>
 public readonly record struct ScreenRect(int? Left, int? Top, int? Width, int? Height)

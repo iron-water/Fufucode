@@ -1,8 +1,8 @@
 ﻿<#
 Build one optional plugin as a lean package that the host can install under
-<InstallRoot>\ext\<id> (or %LOCALAPPDATA%\Fufucode\plugins\<id>).
+<InstallRoot>\ext\<id> (or %LOCALAPPDATA%\FuFuCode\plugins\<id>).
 
-The host resolves Fufucode.Core/Fumo/App/Avalonia/Microsoft.* and other shared
+The host resolves FuFuCode.Core/Fumo/App/Avalonia/Microsoft.* and other shared
 assemblies from its own load context. Keeping second copies in the plugin
 package creates type-identity drift across upgrades, so those files and
 unneeded native runtime folders are physically removed here.

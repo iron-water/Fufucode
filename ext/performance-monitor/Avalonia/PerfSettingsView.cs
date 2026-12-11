@@ -6,9 +6,9 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 设置页内容：采集模式、命令文本开关、保留天数、缓冲容量、统计概览与操作按钮。

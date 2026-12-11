@@ -1,0 +1,207 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FuFuCode.App.ViewModels"
+             x:Class="FuFuCode.App.Views.SettingsSystemView"
+             x:DataType="{x:Type vm:SettingsPageViewModel}">
+  <StackPanel Spacing="0">
+    <!-- ═══ 储存（一级） ═══ -->
+    <StackPanel IsVisible="{Binding ShowStorage}" Spacing="12">
+      <StackPanel Spacing="0">
+        <TextBlock Classes="settingsGroupHeader first" Text="数据与归档"/>
+        <Border Classes="settingsGroup">
+          <Button Classes="settingsRow clickable" Command="{Binding OpenArchivePageCommand}"
+                  AutomationProperties.Name="打开已归档">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Archive}" Width="18" Height="18"
+                        VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center"
+                          HorizontalAlignment="Left">
+                <TextBlock Classes="settingsRowTitle" Text="已归档"/>
+              </StackPanel>
+              <PathIcon Grid.Column="2" Data="{DynamicResource Icon.ChevronRight}" Width="12" Height="12"
+                        VerticalAlignment="Center"/>
+            </Grid>
+          </Button>
+        </Border>
+      </StackPanel>
+      <ContentControl Content="{Binding StorageContent}"/>
+    </StackPanel>
+
+    <!-- ═══ 储存 → 已归档（二级） ═══ -->
+    <ContentControl IsVisible="{Binding ShowArchive}" Content="{Binding ArchiveContent}"/>
+    <StackPanel IsVisible="{Binding ShowArchiveEmpty}" Spacing="8" Margin="12,20">
+      <TextBlock Classes="subtitle" Text="归档管理尚未就绪"/>
+    </StackPanel>
+
+    <!-- ═══ 性能与内存 ═══ -->
+    <StackPanel IsVisible="{Binding ShowPerformanceMemory}" Spacing="0">
+      <TextBlock Classes="settingsGroupHeader first" Text="内存优化"/>
+      <Border Classes="settingsGroup">
+        <StackPanel>
+          <Border Classes="settingsRow">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Settings}" Width="18" Height="18" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="软件渲染"/>
+              </StackPanel>
+              <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" IsChecked="{Binding SoftwareRendering, Mode=TwoWay}"/>
+            </Grid>
+          </Border>
+          <Border Classes="settingsRow">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Settings}" Width="18" Height="18" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="关闭视觉特效"/>
+              </StackPanel>
+              <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" IsChecked="{Binding DisableVisualEffects, Mode=TwoWay}"/>
+            </Grid>
+          </Border>
+          <Border Classes="settingsRow">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Settings}" Width="18" Height="18" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="减少终端回滚"/>
+              </StackPanel>
+              <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" IsChecked="{Binding ReduceTerminalScrollback, Mode=TwoWay}"/>
+            </Grid>
+          </Border>
+          <Border Classes="settingsRow">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Globe}" Width="18" Height="18" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="浏览器后台降内存"/>
+              </StackPanel>
+              <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" IsChecked="{Binding ReduceBackgroundBrowserMemory, Mode=TwoWay}"/>
+            </Grid>
+          </Border>
+          <Border Classes="settingsRow last">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+              <StackPanel Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="预设"/>
+                <TextBlock Classes="settingsRowDesc" Text="{Binding PerformanceStateText}"
+                           IsVisible="{Binding PerformanceStateText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           TextWrapping="Wrap"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Classes="subtle" Padding="12,4" Content="低内存预设" Command="{Binding ApplyLowMemoryPresetCommand}"/>
+                <Button Classes="subtle" Padding="12,4" Content="恢复高性能" Command="{Binding ApplyHighPerformancePresetCommand}"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <!-- ═══ 性能监控 ═══ -->
+    <StackPanel IsVisible="{Binding ShowPerformance}" Spacing="10" Margin="0,4,0,4">
+      <ContentControl IsVisible="{Binding ShowPerformanceHint}">
+        <TextBlock TextWrapping="Wrap" Classes="caption" Text="{Binding PerformanceHintText}"/>
+      </ContentControl>
+      <ContentControl IsVisible="{Binding PerformancePluginAvailable}" Content="{Binding PerformanceContent}"/>
+    </StackPanel>
+
+    <!-- ═══ 通知 ═══ -->
+    <StackPanel IsVisible="{Binding ShowNotifications}" Spacing="0">
+      <TextBlock Classes="settingsGroupHeader first" Text="提醒方式"/>
+      <Border Classes="settingsGroup">
+        <StackPanel>
+          <Border Classes="settingsRow">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Info}" Width="18" Height="18"
+                        VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="完成与失败提醒"/>
+              </StackPanel>
+              <ComboBox Grid.Column="2" MinWidth="200" VerticalAlignment="Center"
+                        SelectedIndex="{Binding NotificationPreferences.SelectedCompletionPolicyIndex}"
+                        IsEnabled="{Binding HasNotificationPreferences}">
+                <ComboBoxItem Content="不提醒"/><ComboBoxItem Content="失焦时"/><ComboBoxItem Content="总是"/>
+              </ComboBox>
+            </Grid>
+          </Border>
+          <Border Classes="settingsRow last">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.ShieldCheckmark}" Width="18" Height="18"
+                        VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="权限与问题提醒"/>
+              </StackPanel>
+              <ToggleSwitch Grid.Column="2" VerticalAlignment="Center"
+                            IsChecked="{Binding NotificationPreferences.NotifyApprovals}"
+                            IsEnabled="{Binding HasNotificationPreferences}"/>
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+      <StackPanel Spacing="4" Margin="2,8,0,0">
+        <TextBlock Classes="meta" Text="{Binding NotificationPreferences.SaveStatusText}" TextWrapping="Wrap"/>
+        <TextBlock Classes="meta" Foreground="{DynamicResource AppCriticalForeground}"
+                   Text="{Binding NotificationPreferences.SaveError}"
+                   IsVisible="{Binding NotificationPreferences.HasSaveError}" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Spacing="0" Margin="0,24,0,0">
+        <TextBlock Classes="settingsGroupHeader" Text="通知渠道"/>
+        <Button Classes="settingsRow clickable" Command="{Binding OpenNotificationChannelsCommand}"
+                AutomationProperties.Name="打开通知渠道设置">
+          <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+            <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Alert}" Width="18" Height="18"
+                      VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center" HorizontalAlignment="Left">
+              <TextBlock Classes="settingsRowTitle" Text="应用内 / 通知页 / Windows 系统通知"/>
+            </StackPanel>
+            <PathIcon Grid.Column="2" Data="{DynamicResource Icon.ChevronRight}" Width="12" Height="12"
+                      VerticalAlignment="Center" Foreground="{DynamicResource AppTextSecondary}"/>
+          </Grid>
+        </Button>
+      </StackPanel>
+    </StackPanel>
+
+    <!-- ═══ 后台与托盘 ═══ -->
+    <StackPanel IsVisible="{Binding ShowBackground}" Spacing="0">
+      <TextBlock Classes="settingsGroupHeader first" Text="关闭窗口时"/>
+      <Border Classes="settingsGroup">
+        <StackPanel>
+          <Border Classes="settingsRow last">
+            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.WindowNew}" Width="18" Height="18"
+                        VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Classes="settingsRowTitle" Text="关闭窗口时最小化到托盘"/>
+              </StackPanel>
+              <ToggleSwitch Grid.Column="2" VerticalAlignment="Center"
+                            IsChecked="{Binding CloseToTray}"
+                            AutomationProperties.Name="关闭窗口时最小化到托盘"/>
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+      <StackPanel Spacing="4" Margin="2,8,0,0" IsVisible="{Binding HasBackgroundSaveError}">
+        <TextBlock Classes="meta" Foreground="{DynamicResource AppCriticalForeground}"
+                   Text="{Binding BackgroundSaveError}" TextWrapping="Wrap"/>
+      </StackPanel>
+    </StackPanel>
+
+    <!-- ═══ 工作台模块 ═══ -->
+    <StackPanel IsVisible="{Binding ShowModules}" Spacing="0">
+      <TextBlock Classes="settingsGroupHeader first" Text="内建模块"/>
+      <Border Classes="settingsGroup">
+        <ItemsControl ItemsSource="{Binding BuiltInModules}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:BuiltInModuleViewModel">
+              <Border Classes="settingsRow">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                  <StackPanel Spacing="2">
+                    <TextBlock Classes="settingsRowTitle" Text="{Binding Title}"/>
+                    <TextBlock Classes="settingsRowDesc" Text="{Binding Status}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <ToggleSwitch Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=TwoWay}" VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding Title}"/>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Border>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

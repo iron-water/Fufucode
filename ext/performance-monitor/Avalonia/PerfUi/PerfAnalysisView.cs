@@ -4,7 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>分析：全局总览、Span 树、共享时间线、结构化检查器四层联动。</summary>
 internal sealed class PerfAnalysisView : UserControl

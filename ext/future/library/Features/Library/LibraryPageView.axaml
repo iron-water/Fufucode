@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:features="using:Fufucode.App.Features.Library"
-             x:Class="Fufucode.App.Features.Library.LibraryPageView"
+             xmlns:features="using:FuFuCode.App.Features.Library"
+             x:Class="FuFuCode.App.Features.Library.LibraryPageView"
              x:DataType="features:LibraryViewModel"
              Background="{DynamicResource AppWindowBackground}"
              AutomationProperties.Name="资料库">

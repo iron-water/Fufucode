@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux entry, same contract as Windows Fufucode.exe: no arguments starts the desktop app,
+# Linux entry, same contract as Windows FuFuCode.exe: no arguments starts the desktop app,
 # any argument runs the CLI.
 set -e
 self=$(readlink -f "$0")
@@ -8,8 +8,8 @@ if [ -d "$root/cli/dotnet" ]; then
     export DOTNET_ROOT="$root/cli/dotnet"
 fi
 if [ "$#" -eq 0 ]; then
-    command -v setsid >/dev/null 2>&1 || exec "$root/app/Fufucode.App"
-    setsid -f "$root/app/Fufucode.App" </dev/null >/dev/null 2>&1
+    command -v setsid >/dev/null 2>&1 || exec "$root/app/FuFuCode.App"
+    setsid -f "$root/app/FuFuCode.App" </dev/null >/dev/null 2>&1
     exit 0
 fi
-exec "$root/cli/Fufucode.Cli" "$@"
+exec "$root/cli/FuFuCode.Cli" "$@"

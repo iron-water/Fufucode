@@ -1,5 +1,5 @@
 /**
- * Fufucode bridge policy: maps a tool name to an approval decision.
+ * FuFuCode bridge policy: maps a tool name to an approval decision.
  *
  * The policy is data-driven. Defaults follow the assignment (计划 §8.2 / 任务书 §3):
  *   - read-only / search tools are auto-allowed,

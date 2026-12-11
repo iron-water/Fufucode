@@ -2,7 +2,7 @@ using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Media;
 
-namespace Fufucode.Extensions.LayerFs;
+namespace FuFuCode.Extensions.LayerFs;
 
 public sealed partial class LayerFsPage : UserControl, IDisposable
 {

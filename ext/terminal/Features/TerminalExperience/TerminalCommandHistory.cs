@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace Fufucode.Extensions.Terminal.Features.TerminalExperience;
+namespace FuFuCode.Extensions.Terminal.Features.TerminalExperience;
 
 /// <summary>
 /// Bounded, per-tab command history for the command draft box.

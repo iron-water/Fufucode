@@ -7,7 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 /// <summary>
 /// 资料库页面视图（自包含，未接共享外壳）。

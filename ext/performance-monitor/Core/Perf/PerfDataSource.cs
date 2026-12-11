@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Diagnostics;
+using FuFuCode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 记录器对页面暴露的只读数据快照。

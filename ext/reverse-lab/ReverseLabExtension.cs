@@ -1,6 +1,6 @@
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ReverseLab;
+namespace FuFuCode.Extensions.ReverseLab;
 
 /// <summary>
 /// Seep 逆向工程工作台扩展。激活时启动 MCP 子进程并按真实 tools/list 登记工具，联动启动合规转译中继，

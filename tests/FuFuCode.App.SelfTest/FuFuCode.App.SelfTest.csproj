@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 桌面端无头自测与原生窗口自测：只在开发构建中存在，不进生产 FuFuCode.App.exe。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FuFuCode.App.SelfTest</AssemblyName>
+    <RootNamespace>FuFuCode.App.SelfTest</RootNamespace>
+    <ApplicationManifest>../../src/FuFuCode.App/app.manifest</ApplicationManifest>
+    <WebView2Version>1.0.4258.31</WebView2Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
+    <!-- 原生浏览器模块自测直接断言 CoreWebView2 状态。 -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="$(WebView2Version)" PrivateAssets="build;buildTransitive;analyzers" />
+  </ItemGroup>
+  <!-- 与 App 相同：只用 WebView2 Core，剥离 WPF/WinForms 引用以免 MSB3277。 -->
+  <Target Name="StripUnusedWebView2ManagedRefs" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="$(NuGetPackageRoot)microsoft.web.webview2\$(WebView2Version)\buildTransitive\..\\lib_manual\net5.0-windows10.0.17763.0\Microsoft.Web.WebView2.Wpf.dll" />
+      <Reference Remove="$(NuGetPackageRoot)microsoft.web.webview2\$(WebView2Version)\buildTransitive\..\\lib_manual\netcoreapp3.0\Microsoft.Web.WebView2.WinForms.dll" />
+    </ItemGroup>
+  </Target>
+  <!-- 无头 Avalonia 平台：App 不再携带，测试自己引用。 -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
+  </ItemGroup>
+</Project>

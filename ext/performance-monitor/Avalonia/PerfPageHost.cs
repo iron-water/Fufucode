@@ -1,10 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
-using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Diagnostics;
+using FuFuCode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>扩展发布给宿主的 <see cref="IPerfMonitor"/>：设置页、导出、打开数据目录、清空与异常摘要。</summary>
 internal sealed class PerfPageHost(PerfRecorder recorder, string dataRoot) : IPerfMonitor

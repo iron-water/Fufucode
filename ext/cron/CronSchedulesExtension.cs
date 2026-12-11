@@ -5,9 +5,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.CronSchedules;
+namespace FuFuCode.Extensions.CronSchedules;
 
 /// <summary>定时任务扩展：发布任务存储服务（宿主的调度器与界面经服务表取用）并贡献状态面板。</summary>
 public sealed class CronSchedulesExtension : IExtension

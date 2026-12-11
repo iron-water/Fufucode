@@ -12,7 +12,7 @@ export async function pairHostWithCode(p: { url: string; code: string; label?: s
   const base = p.url.trim().replace(/\/+$/, "");
   const r = await fetch(`${base}/api/pair`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: p.code.trim(), pin: p.code.trim(), label: p.label || "Fufucode Chrome Extension" })
+    body: JSON.stringify({ code: p.code.trim(), pin: p.code.trim(), label: p.label || "FuFuCode Chrome Extension" })
   });
   const text = await r.text();
   try {

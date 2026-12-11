@@ -9,5 +9,5 @@
   "permissions": [
     "外部 CLI 进程"
   ],
-  "fumo": "Fufucode.Extensions.Omp.dll"
+  "fumo": "FuFuCode.Extensions.Omp.dll"
 }

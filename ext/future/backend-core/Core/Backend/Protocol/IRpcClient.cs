@@ -3,11 +3,11 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>
 /// RPC 内核的进程与管道抽象。Core 的会话协调器只依赖本接口；
-/// 具体实现（Fufucode.Pi 的 PiRpcClient、OMP 适配器等）由后端提供。
+/// 具体实现（FuFuCode.Pi 的 PiRpcClient、OMP 适配器等）由后端提供。
 /// </summary>
 public interface IRpcClient : IAsyncDisposable
 {

@@ -187,7 +187,7 @@
             </FocusAdornerTemplate>
         </Setter>
     </Style>
-    <StyleInclude Source="avares://Fufucode.App/Styles/Skins/SkinShellStyles.axaml"/>
+    <StyleInclude Source="avares://FuFuCode.App/Styles/Skins/SkinShellStyles.axaml"/>
     <Style Selector="Border.chromeBar, Border.chromeBar.statusStrip, Border.dockHost.dockLeft, Border.dockHost.dockRight, Border.dockHost.dockBottom">
         <Setter Property="BorderThickness" Value="0"/>
     </Style>

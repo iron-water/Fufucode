@@ -327,7 +327,7 @@ export function App() {
                   const normal = entry.blocks.filter((b) => b.kind !== "ToolCall" && b.kind !== "ToolResult");
                   return (
                     <div key={entry.id} className={`msg ${entry.role === "user" ? "user" : ""}`}>
-                      <div className="msg-role"><span>{entry.role === "user" ? "你" : "Fufucode"}</span><span>{entry.timestampUtc ? new Date(entry.timestampUtc).toLocaleTimeString() : ""}</span></div>
+                      <div className="msg-role"><span>{entry.role === "user" ? "你" : "FuFuCode"}</span><span>{entry.timestampUtc ? new Date(entry.timestampUtc).toLocaleTimeString() : ""}</span></div>
                       {tools.length > 0 && <details className="tool-pill"><summary>{tools.filter((b) => b.kind === "ToolCall").length || tools.length} 步工具调用</summary>{tools.map((b, i) => <pre key={i}><b>{b.toolName || b.kind}</b>{b.arguments ? `\n${b.arguments.slice(0, 600)}` : ""}{b.output ? `\n→ ${b.output.slice(0, 600)}` : ""}</pre>)}</details>}
                       {normal.map((b, i) => b.kind === "Thinking" && b.text ? <details key={i} className="tool-pill"><summary>思考过程</summary><pre style={{ whiteSpace: "pre-wrap" }}>{b.text}</pre></details>
                         : b.kind === "Image" && b.data ? <img key={i} src={`data:${b.mimeType || "image/png"};base64,${b.data}`} style={{ maxWidth: "100%", borderRadius: 6, marginTop: 4 }} />
@@ -337,7 +337,7 @@ export function App() {
                 })}
                 {(streamThink || streamText || activeTools.length > 0) && (
                   <div className="msg" style={{ borderColor: "rgba(75,188,224,0.45)" }}>
-                    <div className="msg-role"><span>Fufucode · 输出中</span><span className="dot-live" /></div>
+                    <div className="msg-role"><span>FuFuCode · 输出中</span><span className="dot-live" /></div>
                     {streamThink && <details className="tool-pill" open><summary>思考中…</summary><pre style={{ whiteSpace: "pre-wrap" }}>{streamThink}</pre></details>}
                     {activeTools.map((t) => <div key={t.toolCallId} className="banner-info" style={{ marginBottom: 4 }}>调用：<b>{t.toolName}</b></div>)}
                     {streamText && <div className="msg-body" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(streamText) }} />}

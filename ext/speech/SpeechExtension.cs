@@ -6,9 +6,9 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.Speech;
+namespace FuFuCode.Extensions.Speech;
 
 /// <summary>
 /// Windows SAPI 语音朗读服务。

@@ -1,10 +1,10 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Unicode;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ComputerUse;
+namespace FuFuCode.Extensions.ComputerUse;
 
 public sealed partial class ComputerUseTools
 {

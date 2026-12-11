@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 /// <summary>
 /// 轻量全文索引分词：ASCII/数字按单词小写化，汉字按单字 + 相邻双字（bigram）建 token。

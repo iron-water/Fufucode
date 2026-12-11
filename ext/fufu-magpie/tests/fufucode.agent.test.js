@@ -30,13 +30,13 @@ test("agent and manifest expose a valid inline JPEG data URI icon within Magpie 
   assert.equal(raw[2], 0xff)
 })
 
-test("agent metadata configures connect-only wiring over Fufucode shared settings", () => {
+test("agent metadata configures connect-only wiring over FuFuCode shared settings", () => {
   assert.equal(agent.id, "fufucode")
-  assert.equal(agent.name, "Fufucode")
+  assert.equal(agent.name, "FuFuCode")
   assert.deepEqual(agent.aliases, ["fui", "fufu", "fumo", "fufucode-app"])
   assert.equal(agent.bin, "fufucode")
-  assert.equal(agent.dir, "$LOCALAPPDATA/Fufucode")
-  assert.equal(agent.config, "$LOCALAPPDATA/Fufucode/settings.json")
+  assert.equal(agent.dir, "$LOCALAPPDATA/FuFuCode")
+  assert.equal(agent.config, "$LOCALAPPDATA/FuFuCode/settings.json")
   assert.equal(agent.format, "json")
   assert.equal(agent.model, undefined)
   assert.equal(agent.startup, undefined)

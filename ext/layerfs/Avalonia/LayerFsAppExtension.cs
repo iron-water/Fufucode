@@ -1,7 +1,7 @@
-using Fufucode.App.Features.Extensions;
-using Fufucode.Core.Extensions;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.LayerFs;
+namespace FuFuCode.Extensions.LayerFs;
 
 /// <summary>LayerFS 的 App 部件：工作区页面，跟随宿主当前项目。</summary>
 public sealed class LayerFsAppExtension : IExtension

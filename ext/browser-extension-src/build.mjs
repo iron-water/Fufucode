@@ -31,7 +31,7 @@ writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
 const deps = Object.entries(pkg.dependencies ?? {}).map(([k, v]) => `- ${k} (${v})`).join("\n");
 writeFileSync(
   path.join(outDir, "THIRD-PARTY-NOTICES.txt"),
-  `Fufucode Browser Extension MV3 - Third-Party Notices\n\nBundled runtime dependencies:\n${deps}\n`,
+  `FuFuCode Browser Extension MV3 - Third-Party Notices\n\nBundled runtime dependencies:\n${deps}\n`,
   "utf8"
 );
 

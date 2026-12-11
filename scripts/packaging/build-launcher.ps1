@@ -4,10 +4,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$Destination,
     [Parameter(Mandatory = $true)][string]$AppVersion,
-    # 写入 FileDescription / ProductName 的产品名（正式 Fufucode，测试 Fufucode Test）。
-    [string]$ProductName = 'Fufucode',
+    # 写入 FileDescription / ProductName 的产品名（正式 FuFuCode，测试 FuFuCode Test）。
+    [string]$ProductName = 'FuFuCode',
     # OriginalFilename / InternalName。
-    [string]$InternalName = 'Fufucode.exe'
+    [string]$InternalName = 'FuFuCode.exe'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -62,9 +62,9 @@ try {
         Push-Location $launcherDir
         try {
             & $toolchain.WindresPath -I $overrideDir -DFUFUCODE_USE_VERSION_OVERRIDES 'fufucode.rc' -o $objectPath
-            if ($LASTEXITCODE -ne 0) { throw 'windres failed for the Fufucode launcher.' }
+            if ($LASTEXITCODE -ne 0) { throw 'windres failed for the FuFuCode launcher.' }
             & $toolchain.GccPath -O2 -s -mwindows 'fufucode.c' $objectPath -o $destFull
-            if ($LASTEXITCODE -ne 0) { throw 'gcc failed for the Fufucode launcher.' }
+            if ($LASTEXITCODE -ne 0) { throw 'gcc failed for the FuFuCode launcher.' }
         } finally {
             Pop-Location
         }
@@ -82,10 +82,10 @@ cl /nologo /O2 /W3 fufucode.c /Fo"$objFile" /Fe"$destFull" /link /SUBSYSTEM:WIND
         $batPath = Join-Path $overrideDir 'build.cmd'
         Set-Content -LiteralPath $batPath -Value $bat -Encoding Ascii
         & cmd.exe /d /c "`"$batPath`""
-        if ($LASTEXITCODE -ne 0) { throw 'MSVC build failed for the Fufucode launcher.' }
+        if ($LASTEXITCODE -ne 0) { throw 'MSVC build failed for the FuFuCode launcher.' }
     }
 
-    if (-not (Test-Path -LiteralPath $destFull)) { throw 'Fufucode launcher was not produced.' }
+    if (-not (Test-Path -LiteralPath $destFull)) { throw 'FuFuCode launcher was not produced.' }
     Save-NativeBinaryCache -BinaryPath $destFull -CacheFile $cacheFile
 } finally {
     Remove-Item -LiteralPath $overrideDir -Recurse -Force -ErrorAction SilentlyContinue

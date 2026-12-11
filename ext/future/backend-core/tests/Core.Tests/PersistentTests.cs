@@ -1,6 +1,6 @@
-using Fufucode.Core;
-using Fufucode.Pi;
-using Fufucode.App.Abstractions;
+using FuFuCode.Core;
+using FuFuCode.Pi;
+using FuFuCode.App.Abstractions;
 using Microsoft.Data.Sqlite;
 
 internal static class PersistentTests

@@ -5,13 +5,13 @@
   "name": "交互增强",
   "description": "把模型输出的 ```ui 围栏渲染成原生交互组件：滑块、下拉、开关、多选、输入、评分、进度与提交按钮。",
   "category": "tool",
-  "author": "Fufucode Team",
+  "author": "FuFuCode Team",
   "permissions": [
     "读取消息正文",
     "把汇总文本作为用户消息提交"
   ],
   "enabledByDefault": true,
   "faces": {
-    "app": "Fufucode.Extensions.InteractiveUI.dll"
+    "app": "FuFuCode.Extensions.InteractiveUI.dll"
   }
 }

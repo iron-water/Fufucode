@@ -33,8 +33,8 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
     switch ($role) {
         'cli' {
             [pscustomobject]@{
-                Kind = 'host'; Role = 'cli'; ProductName = 'Fufucode CLI'; InternalName = 'Fufucode.Cli.exe'
-                TargetDll = 'Fufucode.Cli.dll'; IsGui = $false; AllowCurrent = $false
+                Kind = 'host'; Role = 'cli'; ProductName = 'FuFuCode CLI'; InternalName = 'FuFuCode.Cli.exe'
+                TargetDll = 'FuFuCode.Cli.dll'; IsGui = $false; AllowCurrent = $false
                 SourceDir = $hostDir
                 InputFiles = @((Join-Path $hostDir 'host.c'), (Join-Path $hostDir 'host.rc'))
             }
@@ -57,20 +57,20 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
         }
         'app' {
             [pscustomobject]@{
-                Kind = 'host'; Role = 'app'; ProductName = 'Fufucode'; InternalName = 'Fufucode.App.exe'
-                TargetDll = 'Fufucode.App.dll'; IsGui = $true; AllowCurrent = $false
+                Kind = 'host'; Role = 'app'; ProductName = 'FuFuCode'; InternalName = 'FuFuCode.App.exe'
+                TargetDll = 'FuFuCode.App.dll'; IsGui = $true; AllowCurrent = $false
                 SourceDir = $hostDir
                 InputFiles = @(
                     (Join-Path $hostDir 'host.c'),
                     (Join-Path $hostDir 'host.rc'),
                     (Join-Path $root 'assets\icon\fufucode.ico'),
-                    (Join-Path $root 'src\Fufucode.App\app.manifest')
+                    (Join-Path $root 'src\FuFuCode.App\app.manifest')
                 )
             }
         }
         'launcher' {
             [pscustomobject]@{
-                Kind = 'launcher'; Role = 'launcher'; ProductName = 'Fufucode'; InternalName = 'Fufucode.exe'
+                Kind = 'launcher'; Role = 'launcher'; ProductName = 'FuFuCode'; InternalName = 'FuFuCode.exe'
                 TargetDll = $null; IsGui = $true; AllowCurrent = $false
                 SourceDir = $launcherDir
                 InputFiles = @(

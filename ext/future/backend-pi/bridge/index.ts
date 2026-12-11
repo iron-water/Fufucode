@@ -1,5 +1,5 @@
 /**
- * Fufucode Bridge — Pi tool-approval extension.
+ * FuFuCode Bridge — Pi tool-approval extension.
  *
  * Hooks the `tool_call` event (fires before the tool runs) and routes the
  * decision through the official `ctx.ui.confirm` RPC round-trip
@@ -68,10 +68,10 @@ export default function bridgeExtension(pi: ExtensionAPI) {
 	const policy = new Policy();
 	let executionMode: "manual" | "auto" | "full" | "plan" = "manual";
 	pi.registerCommand("fufucode-bridge.mode", {
-		description: "Set Fufucode execution policy: manual, auto, full, plan",
+		description: "Set FuFuCode execution policy: manual, auto, full, plan",
 		handler: async (args, ctx) => {
 			const mode = args.trim();
-			if (!["manual", "auto", "full", "plan"].includes(mode)) throw new Error("Unknown Fufucode execution mode");
+			if (!["manual", "auto", "full", "plan"].includes(mode)) throw new Error("Unknown FuFuCode execution mode");
 			executionMode = mode as typeof executionMode;
 			ctx.ui.notify(`${SELF}: executionMode=${executionMode}`, "info");
 		},
@@ -96,7 +96,7 @@ export default function bridgeExtension(pi: ExtensionAPI) {
 	// Liveness probe (A03): a host queries `get_commands`; absence of this
 	// command means the extension is not loaded and approval is NOT in force.
 	pi.registerCommand("fufucode-bridge.status", {
-		description: "Report Fufucode bridge approval status",
+		description: "Report FuFuCode bridge approval status",
 		handler: async (_args, ctx: ExtensionContext) => {
 			reportFallback(ctx);
 			ctx.ui.notify(

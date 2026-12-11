@@ -1,6 +1,6 @@
-using Fufucode.Extensions.Claude;
+using FuFuCode.Extensions.Claude;
 
-namespace Fufucode.Claude.Tests;
+namespace FuFuCode.Claude.Tests;
 
 /// <summary>
 /// Claude Code 2.1.31x 的 CLI 不再应用 settings.json 的 env；网关凭据必须由宿主转发。

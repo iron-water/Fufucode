@@ -9,7 +9,7 @@ using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>
     /// 把既有 chrome Border（标题栏/停靠宿主/状态条/浮动工具栏/Toast/浮层）包进 LiquidGlassSurface。
@@ -173,7 +173,7 @@ namespace Fufucode.App.Features.Skins.LiquidGlass
             var reducedTransparency =
                 Application.Current?.PlatformSettings?.GetColorValues().ContrastPreference
                     == ColorContrastPreference.High;
-            var reducedMotion = Fufucode.App.Infrastructure.MotionPreference.ReducedMotion;
+            var reducedMotion = FuFuCode.App.Infrastructure.MotionPreference.ReducedMotion;
 
             // 平台已给窗后模糊（AcrylicBlur/Blur/Mica/Transparent）时，玻璃面自身的 SurfaceColor
             // 保持较低不透明度让窗后透出；无平台模糊时提高 SurfaceColor 的不透明度，靠折射+色散
@@ -282,7 +282,7 @@ namespace Fufucode.App.Features.Skins.LiquidGlass
         private void UpdateAdaptiveLuminance()
         {
             // 低内存模式：关闭玻璃/模糊采样，玻璃渲染本身仍在。
-            if (Fufucode.App.Integration.MemoryProfile.DisableVisualEffects) return;
+            if (FuFuCode.App.Integration.MemoryProfile.DisableVisualEffects) return;
             if (!IsLuminanceVisible()) return;
             if (_state.Surface is not { } surface) return;
             var snapshot = LiquidGlassBackdropProvider.TryGetSnapshot(surface);

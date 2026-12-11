@@ -1160,7 +1160,7 @@ function DevToolsView() {
     return chrome.devtools.network.onRequestFinished.addListener(onReq), () => chrome.devtools.network.onRequestFinished.removeListener(onReq);
   }, [scan]), /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
     /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-      /* @__PURE__ */ u3("strong", { children: "Fufucode F12 \u8BCA\u65AD (\u96F6\u9EC4\u6761 HAR + \u7EC4\u4EF6\u900F\u89C6)" }),
+      /* @__PURE__ */ u3("strong", { children: "FuFuCode F12 \u8BCA\u65AD (\u96F6\u9EC4\u6761 HAR + \u7EC4\u4EF6\u900F\u89C6)" }),
       /* @__PURE__ */ u3("div", { className: "chip-row", children: [
         /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: scan, children: "\u5237\u65B0" }),
         /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
@@ -1182,7 +1182,7 @@ function DevToolsView() {
           ].join(`
 `), r3 = await rpc.panelCollect({ tabId, url: cleanUrl, kind: "F12 \u8BCA\u65AD", title: `HAR(${failures.length})`, content: txt });
           setStatus(r3.ok ? r3.message || "\u5DF2\u53D1\u9001" : "\u53D1\u9001\u5931\u8D25");
-        }, children: "\u9001\u5165 Fufucode" })
+        }, children: "\u9001\u5165 FuFuCode" })
       ] })
     ] }),
     status && /* @__PURE__ */ u3("div", { className: "banner-info", children: status }),
@@ -1515,7 +1515,7 @@ ${e3.blocks.map((b2) => b2.text || "").join(`
               let tools = entry.blocks.filter((b2) => b2.kind === "ToolCall" || b2.kind === "ToolResult"), normal = entry.blocks.filter((b2) => b2.kind !== "ToolCall" && b2.kind !== "ToolResult");
               return /* @__PURE__ */ u3("div", { className: `msg ${entry.role === "user" ? "user" : ""}`, children: [
                 /* @__PURE__ */ u3("div", { className: "msg-role", children: [
-                  /* @__PURE__ */ u3("span", { children: entry.role === "user" ? "\u4F60" : "Fufucode" }),
+                  /* @__PURE__ */ u3("span", { children: entry.role === "user" ? "\u4F60" : "FuFuCode" }),
                   /* @__PURE__ */ u3("span", { children: entry.timestampUtc ? new Date(entry.timestampUtc).toLocaleTimeString() : "" })
                 ] }),
                 tools.length > 0 && /* @__PURE__ */ u3("details", { className: "tool-pill", children: [
@@ -1539,7 +1539,7 @@ ${b2.arguments.slice(0, 600)}` : "",
             }),
             (streamThink || streamText || activeTools.length > 0) && /* @__PURE__ */ u3("div", { className: "msg", style: { borderColor: "rgba(75,188,224,0.45)" }, children: [
               /* @__PURE__ */ u3("div", { className: "msg-role", children: [
-                /* @__PURE__ */ u3("span", { children: "Fufucode \xB7 \u8F93\u51FA\u4E2D" }),
+                /* @__PURE__ */ u3("span", { children: "FuFuCode \xB7 \u8F93\u51FA\u4E2D" }),
                 /* @__PURE__ */ u3("span", { className: "dot-live" })
               ] }),
               streamThink && /* @__PURE__ */ u3("details", { className: "tool-pill", open: !0, children: [

@@ -9,7 +9,7 @@
                   Border.settingsRow/card、菜单/浮层；
                3) 焦点环与页签指示条。
          颜色一律经 Luna.axaml 的 DynamicResource 解析；渐变只出现在 chrome 与控件外观层。 -->
-    <StyleInclude Source="avares://Fufucode.App/Styles/Skins/SkinShellStyles.axaml"/>
+    <StyleInclude Source="avares://FuFuCode.App/Styles/Skins/SkinShellStyles.axaml"/>
 
     <Style Selector="Window">
         <Setter Property="FontFamily" Value="{DynamicResource AppFontUi}"/>

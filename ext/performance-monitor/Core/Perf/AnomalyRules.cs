@@ -1,4 +1,4 @@
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 public enum AnomalyKind
 {
@@ -105,15 +105,15 @@ public sealed class AnomalyRules
     }
 
     /// <summary>游离事件（UI 卡顿、未处理异常）的规则。</summary>
-    public Anomaly? EvaluateEvent(in Fufucode.Core.Diagnostics.PerfEvent value)
+    public Anomaly? EvaluateEvent(in FuFuCode.Core.Diagnostics.PerfEvent value)
     {
         switch (value.Kind)
         {
-            case Fufucode.Core.Diagnostics.PerfEventKind.UiStall:
+            case FuFuCode.Core.Diagnostics.PerfEventKind.UiStall:
                 if (value.Value <= UiStallMs || !Allow($"ui.stall|{value.Name}")) return null;
                 return new Anomaly(value.TimestampTicks, "ui.stall", value.Name, value.Value, UiStallMs,
                     AnomalyKind.Absolute, value.Detail ?? "界面线程长时间无响应", 0, 0, DateTimeOffset.UtcNow);
-            case Fufucode.Core.Diagnostics.PerfEventKind.UnhandledError:
+            case FuFuCode.Core.Diagnostics.PerfEventKind.UnhandledError:
                 if (!Allow($"error.unhandled|{value.Name}")) return null;
                 return new Anomaly(value.TimestampTicks, "error.unhandled", value.Name, 0, null,
                     AnomalyKind.Absolute, value.Detail ?? "未处理异常", 0, 0, DateTimeOffset.UtcNow);

@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Fufucode.Extensions.Claude;
+namespace FuFuCode.Extensions.Claude;
 
 /// <summary>
 /// Claude Code 2.1.31x 的 `-p` 不再把 <c>~/.claude/settings.json</c> 的 <c>env</c> 应用到 CLI 自身，

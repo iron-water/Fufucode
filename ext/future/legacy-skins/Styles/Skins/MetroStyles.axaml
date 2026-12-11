@@ -185,7 +185,7 @@
             </FocusAdornerTemplate>
         </Setter>
     </Style>
-    <StyleInclude Source="avares://Fufucode.App/Styles/Skins/SkinShellStyles.axaml"/>
+    <StyleInclude Source="avares://FuFuCode.App/Styles/Skins/SkinShellStyles.axaml"/>
     <Style Selector="Border.chromeBar">
         <Setter Property="BorderThickness" Value="0,0,0,1"/>
         <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>

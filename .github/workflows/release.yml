@@ -167,13 +167,13 @@ jobs:
         run: |
           $ver = '${{ needs.detect.outputs.version }}'
           $stage = New-Item -ItemType Directory -Force out/release
-          Copy-Item -LiteralPath out/Fufucode-Native-Setup.exe -Destination $stage -Force
-          Copy-Item -LiteralPath out/FufucodeNative.zip -Destination $stage -Force
-          Copy-Item -LiteralPath out/FufucodeNative-Symbols.zip -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCode-Native-Setup.exe -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCodeNative.zip -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCodeNative-Symbols.zip -Destination $stage -Force
           Copy-Item -LiteralPath out/feed.json -Destination $stage -Force
           $pluginZips = @(Get-ChildItem -LiteralPath out/ext -Filter '*.zip' -File)
           if ($pluginZips.Count -eq 0) { throw 'No optional plugin zips produced under out/ext.' }
-          Compress-Archive -LiteralPath $pluginZips.FullName -DestinationPath (Join-Path $stage "Fufucode-$ver-win-x64-plugins.zip") -Force
+          Compress-Archive -LiteralPath $pluginZips.FullName -DestinationPath (Join-Path $stage "FuFuCode-$ver-win-x64-plugins.zip") -Force
           Get-ChildItem -LiteralPath $stage | Sort-Object Name | ForEach-Object { "{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB) }
 
       - uses: actions/upload-artifact@v7
@@ -212,11 +212,11 @@ jobs:
         run: |
           $ver = '${{ needs.detect.outputs.version }}'
           $stage = New-Item -ItemType Directory -Force out/release
-          Copy-Item -LiteralPath "out/Fufucode-$ver-linux-x64.tar.gz" -Destination $stage -Force
-          Copy-Item -LiteralPath out/FufucodeNative-Symbols.zip -Destination (Join-Path $stage "Fufucode-$ver-linux-x64-symbols.zip") -Force
+          Copy-Item -LiteralPath "out/FuFuCode-$ver-linux-x64.tar.gz" -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCodeNative-Symbols.zip -Destination (Join-Path $stage "FuFuCode-$ver-linux-x64-symbols.zip") -Force
           $pluginZips = @(Get-ChildItem -LiteralPath out/ext -Filter '*.zip' -File)
           if ($pluginZips.Count -eq 0) { throw 'No optional Linux plugin zips produced under out/ext.' }
-          Compress-Archive -LiteralPath $pluginZips.FullName -DestinationPath (Join-Path $stage "Fufucode-$ver-linux-x64-plugins.zip") -Force
+          Compress-Archive -LiteralPath $pluginZips.FullName -DestinationPath (Join-Path $stage "FuFuCode-$ver-linux-x64-plugins.zip") -Force
           Get-ChildItem -LiteralPath $stage | Sort-Object Name | ForEach-Object { "{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB) }
 
       - uses: actions/upload-artifact@v7
@@ -297,7 +297,7 @@ jobs:
             '本次为小版本功能更新，仅包含 **Windows x64** 资产（Linux 包仅在大版本更新时同步构建与验证）。'
           }
           $notes = @(
-            "Fufucode $tag（$kind release）"
+            "FuFuCode $tag（$kind release）"
             ''
             $platformLine
             '安装包未签名，请使用 `SHA256SUMS.txt` 核对文件完整性。'
@@ -309,7 +309,7 @@ jobs:
           & gh release create $tag @allFiles `
             --repo $repo `
             --target $sha `
-            --title "Fufucode $tag" `
+            --title "FuFuCode $tag" `
             --notes-file $notesPath `
             --generate-notes `
             --draft

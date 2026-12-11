@@ -1,7 +1,7 @@
-/* Fufucode native launcher.
+/* FuFuCode native launcher.
  *
- * 无参 / --selftest -> 启动 app\Fufucode.App.exe（GUI，无 console）
- * 其他参数           -> AttachConsole 后转发 cli\Fufucode.Cli.exe（保持 Ctrl+C 语义；ui 由 cli 调起 ext/headless-ui）
+ * 无参 / --selftest -> 启动 app\FuFuCode.App.exe（GUI，无 console）
+ * 其他参数           -> AttachConsole 后转发 cli\FuFuCode.Cli.exe（保持 Ctrl+C 语义；ui 由 cli 调起 ext/headless-ui）
  *
  * 编译为 windows 子系统：双击/开始菜单不产生黑框；作为快捷方式目标时 Windows
  * 把它当普通应用（有图标、版本信息、进"应用"列表）。
@@ -24,7 +24,7 @@ static int get_install_dir(char* out, size_t outSize) {
 
 /*
  * 数据根隔离：安装根目录下的 data-root.txt（若存在）指名本安装的独立数据根。
- * 实验性测试包用它把会话/设置写到 %LOCALAPPDATA%\FufucodeTest，与正式安装并存；
+ * 实验性测试包用它把会话/设置写到 %LOCALAPPDATA%\FuFuCodeTest，与正式安装并存；
  * 正式包不带该文件，这里不设置任何环境变量，行为与历史一致。
  * 显式设置了 FUFUCODE_DATA_ROOT 的用户优先，不被覆盖。
  */
@@ -111,7 +111,7 @@ static int run_target(const char* targetPath, const char* args, int wantConsole)
         } else {
             char msg[1024];
             snprintf(msg, sizeof(msg), "Failed to launch:\n%s\n\nError %lu", targetPath, err);
-            MessageBoxA(NULL, msg, "Fufucode", MB_ICONERROR | MB_OK);
+            MessageBoxA(NULL, msg, "FuFuCode", MB_ICONERROR | MB_OK);
         }
         return (int)err;
     }
@@ -129,7 +129,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShow)
 
     char installDir[MAX_PATH];
     if (!get_install_dir(installDir, sizeof(installDir))) {
-        MessageBoxA(NULL, "Cannot resolve install directory.", "Fufucode", MB_ICONERROR);
+        MessageBoxA(NULL, "Cannot resolve install directory.", "FuFuCode", MB_ICONERROR);
         return 1;
     }
 
@@ -143,7 +143,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShow)
 
     char target[MAX_PATH];
     const char* subdir = gui ? "app" : "cli";
-    const char* exe = gui ? "Fufucode.App.exe" : "Fufucode.Cli.exe";
+    const char* exe = gui ? "FuFuCode.App.exe" : "FuFuCode.Cli.exe";
     if (snprintf(target, sizeof(target), "%s\\%s\\%s", installDir, subdir, exe) < 0) {
         return 1;
     }

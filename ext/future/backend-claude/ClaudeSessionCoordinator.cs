@@ -4,12 +4,12 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.App.Abstractions;
-using Fufucode.Claude;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Claude;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.Extensions.Claude;
+namespace FuFuCode.Extensions.Claude;
 
 /// <summary>
 /// Claude 后端会话协调器：把 ClaudeChatSession 的事件映射为与 Pi / FUMO 同形的 SessionSnapshot，

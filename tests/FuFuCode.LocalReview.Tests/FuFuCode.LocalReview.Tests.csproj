@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FuFuCode.LocalReview.Tests</AssemblyName>
+    <RootNamespace>FuFuCode.LocalReview.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.LocalReview/FuFuCode.LocalReview.csproj" />
+    <!-- 无头页面绑定测试需要真实 Avalonia 控件与编译绑定；沿用 App.Library.Tests 的做法引用 App。 -->
+    <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="FuFuCode.App.Abstractions.Automation.Harnesses" />
+  </ItemGroup>
+  <!-- 无头 Avalonia 平台：App 不再携带，测试自己引用。 -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
+  </ItemGroup>
+</Project>

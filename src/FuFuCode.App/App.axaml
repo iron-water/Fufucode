@@ -1,0 +1,37 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:infra="using:FuFuCode.App.Infrastructure"
+             x:Class="FuFuCode.App.App"
+             RequestedThemeVariant="Default">
+    <!-- "Default" ThemeVariant follows system theme variant. "Dark" or "Light" are other available options. -->
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <infra:BoolToOpacityConverter x:Key="BoolToOpacity" />
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://LiveMarkdown.Avalonia/Defaults.axaml" />
+                <ResourceInclude Source="avares://FuFuCode.App/Styles/LiveMarkdownTheme.axaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+
+    <Application.Styles>
+        <FluentTheme />
+        <!-- 富内容渲染（表格/代码/数学/Mermaid）的默认模板与配色。 -->
+        <StyleInclude Source="avares://LiveMarkdown.Avalonia/Styles.axaml" />
+        <StyleInclude Source="avares://LiveMarkdown.Avalonia.Mermaid/Styles.axaml" />
+        <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/FuFuCodeTheme.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/WorkbenchStyles.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/CardInteractionStyles.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/DockInteractionStyles.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/ScrollInteractionStyles.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/SearchInputStyles.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/BrowserStyles.axaml" />
+        <StyleInclude Source="avares://FuFuCode.App/Styles/MarkdownTableStyles.axaml" />
+        <!-- ToolTip.ServiceEnabled 是继承属性：挂在 TopLevel（窗口/弹层根）即可覆盖整棵树，避免 :is(Control) 生成上万个 StyleInstance。 -->
+        <Style Selector=":is(TopLevel)">
+            <Setter Property="ToolTip.ServiceEnabled" Value="False" />
+        </Style>
+    </Application.Styles>
+</Application>

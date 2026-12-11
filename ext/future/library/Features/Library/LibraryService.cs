@@ -9,9 +9,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core;
+using FuFuCode.Core;
 
-namespace Fufucode.App.Features.Library;
+namespace FuFuCode.App.Features.Library;
 
 /// <summary>
 /// 资料库模块的服务层（N2 阶段一 + 阶段二）。

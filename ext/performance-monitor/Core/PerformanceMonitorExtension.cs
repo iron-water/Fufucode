@@ -1,9 +1,9 @@
 using System.Globalization;
-using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Diagnostics.Perf;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Diagnostics;
+using FuFuCode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 性能监控无头部件：把 <see cref="PerfRecorder"/> 装为进程追踪接收端并订阅宿主采样，

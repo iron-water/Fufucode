@@ -10,10 +10,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Fufucode.Core.Extensions;
-using Fufucode.App.Features.Extensions;
+using FuFuCode.Core.Extensions;
+using FuFuCode.App.Features.Extensions;
 
-namespace Fufucode.Extensions.InteractiveUI;
+namespace FuFuCode.Extensions.InteractiveUI;
 
 /// <summary>
 /// 交互组件渲染器。

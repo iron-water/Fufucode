@@ -1,4 +1,4 @@
-using Fufucode.Core;
+using FuFuCode.Core;
 
 internal static class UserExtensionTests
 {

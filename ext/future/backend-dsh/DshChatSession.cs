@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Fufucode.App.Abstractions;
+using FuFuCode.App.Abstractions;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>DSH 的参数与 JSONL 协议；进程生命周期由共享基类负责。</summary>
 public sealed class DshChatSession(

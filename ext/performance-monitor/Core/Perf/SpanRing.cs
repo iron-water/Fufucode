@@ -1,4 +1,4 @@
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 内存中的一条 span 记录。所有字段在构造时固化，读线程（UI）无锁读取；

@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using Avalonia.Controls;
 using Avalonia.Media;
 
-namespace Fufucode.App.Features.Skins;
+namespace FuFuCode.App.Features.Skins;
 
 /// <summary>Original 24-unit outline glyphs. Metro uses square joins; Material/Aero/Luna use rounded joins.
 /// Widening produces filled geometries usable by PathIcon, including open strokes.</summary>

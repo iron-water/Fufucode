@@ -52,7 +52,7 @@
       .in{background:#ffffff14;border:1px solid #ffffff2e;color:#fff;border-radius:6px;padding:4px 7px;width:155px;outline:none}
       svg.draw{position:fixed;inset:0;pointer-events:none;z-index:25}`, frameEl = mk("div", "frame"), barEl = mk("div", "pill");
       let dot = mk("span", "dot");
-      return barTxt = mk("span", "", "Fufucode \u6B63\u5728\u64CD\u4F5C\u2026"), grpEl = mk("span", "grp"), stopBtn = mk("button", "stop", "\u505C\u6B62"), stopBtn.type = "button", stopBtn.onclick = (e) => {
+      return barTxt = mk("span", "", "FuFuCode \u6B63\u5728\u64CD\u4F5C\u2026"), grpEl = mk("span", "grp"), stopBtn = mk("button", "stop", "\u505C\u6B62"), stopBtn.type = "button", stopBtn.onclick = (e) => {
         e.stopPropagation(), stopBtn.classList.add("ack"), needsYou ? (stopBtn.textContent = "\u5DF2\u6253\u5F00\u67E5\u770B\u2026", chrome.runtime.sendMessage({ t: "overlay:viewConfirmRequested" }).catch(() => {
         })) : (stopBtn.textContent = "\u5DF2\u53D1\u9001\u505C\u6B62\u2026", chrome.runtime.sendMessage({ t: "overlay:stopRequested" }).catch(() => {
         }));
@@ -237,7 +237,7 @@
       });
     }
     let api = {
-      showWorking(label = "Fufucode \u6B63\u5728\u64CD\u4F5C\u2026", g) {
+      showWorking(label = "FuFuCode \u6B63\u5728\u64CD\u4F5C\u2026", g) {
         working = !0, needsYou = !1, ensureHost(), barTxt.textContent = label, grpEl.textContent = g || "", grpEl.style.display = g ? "inline-block" : "none", refresh();
       },
       hideWorking() {

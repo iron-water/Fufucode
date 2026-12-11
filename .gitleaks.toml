@@ -1,4 +1,4 @@
-title = "Fufucode privacy guard gitleaks config"
+title = "FuFuCode privacy guard gitleaks config"
 
 [extend]
 useDefault = true

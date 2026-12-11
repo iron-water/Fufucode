@@ -10,5 +10,5 @@
     "Node.js 运行时",
     "RPC 管道通信"
   ],
-  "fumo": "Fufucode.Extensions.Pi.dll"
+  "fumo": "FuFuCode.Extensions.Pi.dll"
 }

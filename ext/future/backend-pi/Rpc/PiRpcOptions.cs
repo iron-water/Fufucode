@@ -1,6 +1,6 @@
-using Fufucode.Core;
+using FuFuCode.Core;
 
-namespace Fufucode.Pi;
+namespace FuFuCode.Pi;
 
 public sealed record PiRpcOptions(
     string ExecutablePath,

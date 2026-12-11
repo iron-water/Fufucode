@@ -6,9 +6,9 @@ using System.Linq;
 using System.Threading;
 using System.Security.Cryptography;
 using System.Text;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.CronSchedules;
+namespace FuFuCode.Extensions.CronSchedules;
 
 public sealed class WorkbenchScheduleStore : IScheduleStore
 {
@@ -34,7 +34,7 @@ public sealed class WorkbenchScheduleStore : IScheduleStore
         try { File.WriteAllText(temporary, JsonSerializer.Serialize(tasks, new JsonSerializerOptions { WriteIndented = true })); File.Move(temporary, _path, true); Tasks = tasks; }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    private Mutex Lock() => new(false, "FufucodeSchedules-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(_path).ToUpperInvariant()))));
+    private Mutex Lock() => new(false, "FuFuCodeSchedules-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(_path).ToUpperInvariant()))));
     public bool TryClaim(string id, string state)
     {
         using var mutex = Lock();

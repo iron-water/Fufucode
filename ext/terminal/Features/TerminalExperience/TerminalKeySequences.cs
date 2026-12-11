@@ -1,6 +1,6 @@
 using Avalonia.Input;
 
-namespace Fufucode.Extensions.Terminal.Features.TerminalExperience;
+namespace FuFuCode.Extensions.Terminal.Features.TerminalExperience;
 
 internal static class TerminalKeySequences
 {

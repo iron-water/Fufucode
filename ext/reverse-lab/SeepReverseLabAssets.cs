@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 
-namespace Fufucode.Extensions.ReverseLab;
+namespace FuFuCode.Extensions.ReverseLab;
 
 /// <summary>
 /// Seep 逆向工程工作台的外部资产解析（唯一真源）。

@@ -11,12 +11,12 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
-using Fufucode.App.Infrastructure;
-using Fufucode.App.Integration;
-using Fufucode.App.Views;
-using Fufucode.Core;
+using FuFuCode.App.Infrastructure;
+using FuFuCode.App.Integration;
+using FuFuCode.App.Views;
+using FuFuCode.Core;
 
-namespace Fufucode.App.SelfTest;
+namespace FuFuCode.App.SelfTest;
 
 internal static class SessionManagementRealSelfTest
 {

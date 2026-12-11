@@ -10,7 +10,7 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 深度 Trace 检查器：对齐 Langfuse Trace 观测台架构。
@@ -320,7 +320,7 @@ internal sealed class PerfInspectorView : UserControl
 
         var prompt = span.LongTag("promptTokens") ?? 0;
         var completion = span.LongTag("completionTokens") ?? 0;
-        var hitRate = Fufucode.Core.Backend.ContextSnapshot.CacheHitRate(span.LongTag("promptTokens"), span.LongTag("cachedTokens"));
+        var hitRate = FuFuCode.Core.Backend.ContextSnapshot.CacheHitRate(span.LongTag("promptTokens"), span.LongTag("cachedTokens"));
         var total = prompt + completion;
 
         // 生成速率

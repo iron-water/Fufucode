@@ -1,6 +1,6 @@
-# Fufucode PlantUML Optional Diagram Plugin (`diagram.plantuml`)
+# FuFuCode PlantUML Optional Diagram Plugin (`diagram.plantuml`)
 
-Optional, self-contained PlantUML diagram renderer plugin for Fufucode FUI.
+Optional, self-contained PlantUML diagram renderer plugin for FuFuCode FUI.
 
 ## Capabilities
 
@@ -16,4 +16,4 @@ Optional, self-contained PlantUML diagram renderer plugin for Fufucode FUI.
 
 ## Installation
 
-Install into `<dataRoot>/plugins/diagram.plantuml/` (default `%LOCALAPPDATA%\Fufucode\plugins\diagram.plantuml\`) with `manifest.json` and `Fufucode.Extensions.DiagramPlantUml.dll`, or point `FUFUCODE_PLUGIN_DIRS` to the built plugin directory during development.
+Install into `<dataRoot>/plugins/diagram.plantuml/` (default `%LOCALAPPDATA%\FuFuCode\plugins\diagram.plantuml\`) with `manifest.json` and `FuFuCode.Extensions.DiagramPlantUml.dll`, or point `FUFUCODE_PLUGIN_DIRS` to the built plugin directory during development.

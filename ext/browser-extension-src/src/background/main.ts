@@ -110,7 +110,7 @@ async function ensureHydrated() {
 }
 
 async function proxyRpcWithHost<T = unknown>(host: RelayHostEndpoint | null, method: string, httpPath: string, nativeAction: string, nativeParams: Record<string, unknown> = {}, httpBody?: unknown): Promise<T> {
-  if (!host) throw new Error("尚未连接 Fufucode 宿主");
+  if (!host) throw new Error("尚未连接 FuFuCode 宿主");
   return host.hostType === "native" ? nativeRelay.request<T>(nativeAction, nativeParams) : callHostHttp<T>(host, method, httpPath, httpBody);
 }
 
@@ -257,7 +257,7 @@ async function waitConfirm(tabId: number, windowId: number | undefined, url: str
   const domain = (() => { try { return new URL(url).hostname; } catch { return "unknown"; } })();
   const request: PendingConfirmationRequest = { confirmId, tabId, url: redactUrl(url), domain, action, reason, summary, createdAtMs: Date.now() };
   await overlayCall(tabId, { t: "overlay:needsYou", label: `需要确认：${action}` });
-  const notifId = await notifyUser("Fufucode 安全确认", `${domain}: ${reason}（点击打开侧栏确认）`, 2);
+  const notifId = await notifyUser("FuFuCode 安全确认", `${domain}: ${reason}（点击打开侧栏确认）`, 2);
   if (notifId) notifActions.set(notifId, { windowId, tabId });
   broadcast({ t: "reverse:confirmRequested", request });
   try {
@@ -339,7 +339,7 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
         const activeOwner = getTabOwner(tab.id);
         if (activeOwner && activeOwner !== sessionKey) return reply(false, null, `目标标签页正被另一会话 (${activeOwner}) 占用`);
         const gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
-        await setWorkingTab(tab.id, `Fufucode · ${navDir}`, gLabel);
+        await setWorkingTab(tab.id, `FuFuCode · ${navDir}`, gLabel);
         try {
           const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, navDir, args, sessionKey);
           return reply(res.ok !== false, res, res.error);
@@ -353,7 +353,7 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       if (tab?.id) {
         const navTabId = tab.id;
         const gLabel = await ensureTabInChatGroup(navTabId, sessionKey);
-        await setWorkingTab(navTabId, `Fufucode · navigate`, gLabel);
+        await setWorkingTab(navTabId, `FuFuCode · navigate`, gLabel);
         try {
           await waitForTabNavigation(navTabId, String(args.waitUntil || "load"), Number(args.timeoutMs) || 12_000);
           tab = await chrome.tabs.get(navTabId).catch(() => tab);
@@ -406,7 +406,7 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
     }
 
     const gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
-    await setWorkingTab(tab.id, `Fufucode · ${action}`, gLabel);
+    await setWorkingTab(tab.id, `FuFuCode · ${action}`, gLabel);
     try {
       if (act === "evaluate") return reply(true, { ok: true, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId === "string" ? args.sessionId : undefined) });
       const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, action, args, sessionKey);
@@ -606,7 +606,7 @@ const triggerCmdOrMenu = async (kind: string, tab: chrome.tabs.Tab, selText?: st
           opened = await chrome.sidePanel.open({ windowId: tab.windowId }).then(() => true).catch(() => false);
         }
         if (!opened) {
-          const nid = await notifyUser("截图已放入待发草稿", "点击通知打开 Fufucode 侧栏查看并发送", 1);
+          const nid = await notifyUser("截图已放入待发草稿", "点击通知打开 FuFuCode 侧栏查看并发送", 1);
           if (nid) notifActions.set(nid, { windowId: tab.windowId, tabId: tab.id });
         }
       }
@@ -638,8 +638,8 @@ chrome.commands.onCommand.addListener(async (cmd) => {
 });
 
 const regMenus = () => chrome.contextMenus.removeAll(() => {
-  chrome.contextMenus.create({ id: "send-selection", title: "发送选中内容到 Fufucode", contexts: ["selection"] });
-  chrome.contextMenus.create({ id: "collect-page", title: "采集整页 Markdown 到 Fufucode", contexts: ["page"] });
+  chrome.contextMenus.create({ id: "send-selection", title: "发送选中内容到 FuFuCode", contexts: ["selection"] });
+  chrome.contextMenus.create({ id: "collect-page", title: "采集整页 Markdown 到 FuFuCode", contexts: ["page"] });
   chrome.contextMenus.create({ id: "inspect-element", title: "Inspect Pro 拾取元素", contexts: ["page", "selection"] });
   chrome.contextMenus.create({ id: "capture-region", title: "区域截图与标注", contexts: ["page"] });
 });
@@ -651,7 +651,7 @@ initScheduleListener(async (sc) => {
   await refreshHosts();
   const host = (sc.hostId ? hostsCache.find((h) => h.id === sc.hostId) : null) ?? getHost();
   const sid = sc.sessionId || activeSessionId;
-  if (!host) throw new Error("未找到可用的 Fufucode 宿主（请检查连接状态）");
+  if (!host) throw new Error("未找到可用的 FuFuCode 宿主（请检查连接状态）");
   if (!sid) throw new Error("未绑定或打开任何目标会话（请在侧栏打开一次会话后重新保存定时任务）");
   const t = await activeTab();
   const pre = t && !isRestrictedTabUrl(t.url) ? `<chrome-tab id="${t.id}" title="${t.title || ""}" url="${redactUrl(t.url || "")}" />\n\n` : "";

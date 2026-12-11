@@ -5,12 +5,12 @@ using System.IO;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Fufucode.App.Features.Extensions;
-using Fufucode.Extensions.Terminal.Infrastructure;
-using Fufucode.Extensions.Terminal.ViewModels;
-using Fufucode.Extensions.Terminal.Views;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Extensions.Terminal.Infrastructure;
+using FuFuCode.Extensions.Terminal.ViewModels;
+using FuFuCode.Extensions.Terminal.Views;
 
-namespace Fufucode.Extensions.Terminal;
+namespace FuFuCode.Extensions.Terminal;
 
 /// <summary>
 /// 扩展对宿主的唯一页面入口：把现有终端视图包装成 <see cref="IWorkspacePage"/>，

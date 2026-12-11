@@ -26,12 +26,12 @@
 #ifndef VER_PRODUCTVERSION_STR
 #define VER_PRODUCTVERSION_STR      "2.2.0\0"
 #endif
-/* 实验性测试渠道传 "Fufucode Test"；正式渠道传 "Fufucode"。 */
+/* 实验性测试渠道传 "FuFuCode Test"；正式渠道传 "FuFuCode"。 */
 #ifndef VER_PRODUCT_NAME
-#define VER_PRODUCT_NAME            "Fufucode\0"
+#define VER_PRODUCT_NAME            "FuFuCode\0"
 #endif
 #ifndef VER_INTERNAL_NAME
-#define VER_INTERNAL_NAME           "Fufucode.exe\0"
+#define VER_INTERNAL_NAME           "FuFuCode.exe\0"
 #endif
 
 IDI_ICON1 ICON DISCARDABLE "../../assets/icon/fufucode.ico"
@@ -49,11 +49,11 @@ BEGIN
     BEGIN
         BLOCK "000004B0"
         BEGIN
-            VALUE "CompanyName",      "Fufucode\0"
+            VALUE "CompanyName",      "FuFuCode\0"
             VALUE "FileDescription",  VER_PRODUCT_NAME
             VALUE "FileVersion",      VER_FILEVERSION_STR
             VALUE "InternalName",     VER_INTERNAL_NAME
-            VALUE "LegalCopyright",   "Fufucode contributors\0"
+            VALUE "LegalCopyright",   "FuFuCode contributors\0"
             VALUE "OriginalFilename", VER_INTERNAL_NAME
             VALUE "ProductName",      VER_PRODUCT_NAME
             VALUE "ProductVersion",   VER_PRODUCTVERSION_STR

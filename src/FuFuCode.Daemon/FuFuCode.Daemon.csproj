@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- 进程名即 FumoHost；客户端按这个名字在同目录或 FUFUCODE_HOST_EXE 里找它。 -->
+    <AssemblyName>FumoHost</AssemblyName>
+    <RootNamespace>FuFuCode.Daemon</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../FuFuCode.Imaging/FuFuCode.Imaging.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FuFuCode.Daemon.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Fui.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.App.Settings.Tests" />
+  </ItemGroup>
+</Project>

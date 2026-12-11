@@ -6,11 +6,11 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Backend;
+using FuFuCode.Core.Backend;
 
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ReverseLab;
+namespace FuFuCode.Extensions.ReverseLab;
 
 /// <summary>
 /// Seep 逆向工作台 MCP 客户端桥（C# ⇄ Python stdio JSON-RPC 2.0）。

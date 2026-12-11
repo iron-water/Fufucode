@@ -6,10 +6,10 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ComputerUse;
+namespace FuFuCode.Extensions.ComputerUse;
 
 /// <summary>
 /// 电脑操控插件：优先使用宿主注入的 Sky 后端，其次使用 CUA Driver，

@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     标准插件统一并行构建入口（供 deploy-install / publish-local / package-native 共用）。
-    所有插件彼此共享 Fufucode.Core / App.Abstractions / App.PluginUi 等上游底座，
+    所有插件彼此共享 FuFuCode.Core / App.Abstractions / App.PluginUi 等上游底座，
     通过单次 MSBuild 并行图构建全部插件，并输出各插件准确 TargetPath 映射。
   -->
   <PropertyGroup>
-    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
     <EnableDefaultItems>false</EnableDefaultItems>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <CopyBuildOutputToOutputDirectory>false</CopyBuildOutputToOutputDirectory>
@@ -19,22 +19,22 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\ext\interactive-ui\Fufucode.Extensions.InteractiveUI.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\performance-monitor\Core\Fufucode.Extensions.PerformanceMonitor.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\performance-monitor\Avalonia\Fufucode.Extensions.PerformanceMonitor.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\browser-use\Fufucode.Extensions.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\computer-use\Fufucode.Extensions.ComputerUse.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\terminal\Fufucode.Extensions.Terminal.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\cron\Fufucode.Extensions.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\layerfs\Core\Fufucode.Extensions.LayerFs.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\layerfs\Avalonia\Fufucode.Extensions.LayerFs.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\sketch\Fufucode.Extensions.Sketch.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\memory\Fufucode.Extensions.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\speech\Fufucode.Extensions.Speech.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\diagram-plantuml\Fufucode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\diagram-drawio\Fufucode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\reverse-lab\Fufucode.Extensions.ReverseLab.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\headless-ui\Fufucode.HeadlessUi.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\interactive-ui\FuFuCode.Extensions.InteractiveUI.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\performance-monitor\Core\FuFuCode.Extensions.PerformanceMonitor.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\performance-monitor\Avalonia\FuFuCode.Extensions.PerformanceMonitor.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\browser-use\FuFuCode.Extensions.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\computer-use\FuFuCode.Extensions.ComputerUse.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\terminal\FuFuCode.Extensions.Terminal.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\cron\FuFuCode.Extensions.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\layerfs\Core\FuFuCode.Extensions.LayerFs.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\layerfs\Avalonia\FuFuCode.Extensions.LayerFs.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\sketch\FuFuCode.Extensions.Sketch.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\memory\FuFuCode.Extensions.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\speech\FuFuCode.Extensions.Speech.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\diagram-plantuml\FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\diagram-drawio\FuFuCode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\reverse-lab\FuFuCode.Extensions.ReverseLab.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\headless-ui\FuFuCode.HeadlessUi.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <Target Name="WritePluginOutputMap" AfterTargets="Build" Condition="'$(PluginOutputMapFile)' != ''">

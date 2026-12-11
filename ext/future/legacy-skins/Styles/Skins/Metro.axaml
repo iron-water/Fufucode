@@ -2,7 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Metro 皮肤令牌（E7 样板，依据已接受 S1 样稿 css/tokens.css 的值）。
          本文件只在 SkinLease 应用时合并进目标 Window/Control 的 Resources；
-         释放时按引用移除，不修改 FufucodeTheme/FluentTokens 或全局 Application.Resources。
+         释放时按引用移除，不修改 FuFuCodeTheme/FluentTokens 或全局 Application.Resources。
          强调色为本样板固定值（亮 #2D89EF / 暗 #4DB2FF），不跟随系统强调色。 -->
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">

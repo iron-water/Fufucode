@@ -37,7 +37,7 @@ export class NativeRelayClient {
   }
 
   async request<T = unknown>(action: string, params: Record<string, unknown> = {}, ms = 25_000): Promise<T> {
-    if (!this.port && !this.connect()) throw new Error(this.error || "未安装 Fufucode Native Messaging");
+    if (!this.port && !this.connect()) throw new Error(this.error || "未安装 FuFuCode Native Messaging");
     const id = `nm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Native "${action}" 超时`)); }, ms);

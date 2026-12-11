@@ -1,4 +1,4 @@
-using Fufucode.Core;
+using FuFuCode.Core;
 
 using System.Buffers;
 using System.Collections.Concurrent;
@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 
-namespace Fufucode.Pi;
+namespace FuFuCode.Pi;
 
 
 /// <summary>Fixed-capacity char ring for the last 65,536 stderr chars; O(1) append, no shifting.</summary>

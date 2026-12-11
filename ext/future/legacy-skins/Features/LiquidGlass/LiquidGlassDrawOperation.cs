@@ -8,7 +8,7 @@ using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 using SkiaSharp;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     /// <summary>
     /// 液态玻璃绘制操作（vendored from LiquidGlassAvaloniaUI, MIT，裁剪至 Lens + Highlight 两通道）。
@@ -99,12 +99,12 @@ namespace Fufucode.App.Features.Skins.LiquidGlass
                 return;
             s_loaded = true;
 
-            s_lensEffect = LoadRuntimeEffect("avares://Fufucode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassShader.sksl");
-            s_highlightEffect = LoadRuntimeEffect("avares://Fufucode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassHighlight.sksl");
-            s_gammaEffect = LoadRuntimeEffect("avares://Fufucode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassGamma.sksl");
-            s_interactiveHighlightEffect = LoadRuntimeEffect("avares://Fufucode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassInteractiveHighlight.sksl");
-            s_progressiveMaskEffect = LoadRuntimeEffect("avares://Fufucode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassProgressiveMask.sksl");
-            s_backdropTransformEffect = LoadRuntimeEffect("avares://Fufucode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassBackdropTransform.sksl");
+            s_lensEffect = LoadRuntimeEffect("avares://FuFuCode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassShader.sksl");
+            s_highlightEffect = LoadRuntimeEffect("avares://FuFuCode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassHighlight.sksl");
+            s_gammaEffect = LoadRuntimeEffect("avares://FuFuCode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassGamma.sksl");
+            s_interactiveHighlightEffect = LoadRuntimeEffect("avares://FuFuCode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassInteractiveHighlight.sksl");
+            s_progressiveMaskEffect = LoadRuntimeEffect("avares://FuFuCode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassProgressiveMask.sksl");
+            s_backdropTransformEffect = LoadRuntimeEffect("avares://FuFuCode.App/Features/Skins/LiquidGlass/Assets/LiquidGlassBackdropTransform.sksl");
         }
 
         private static SKRuntimeEffect? LoadRuntimeEffect(string assetUriString)

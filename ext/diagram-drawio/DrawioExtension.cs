@@ -6,9 +6,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.DiagramDrawio;
+namespace FuFuCode.Extensions.DiagramDrawio;
 
 /// <summary>Draw.io 图表扩展：向宿主贡献图表渲染器（纯本地），并提供状态面板。</summary>
 public sealed class DrawioExtension : IExtension

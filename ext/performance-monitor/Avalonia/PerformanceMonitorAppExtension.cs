@@ -1,9 +1,9 @@
-using Fufucode.App.Features.Extensions;
-using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Diagnostics.Perf;
-using Fufucode.Core.Extensions;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Core.Diagnostics;
+using FuFuCode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>性能监控的 App 部件：性能停靠页，并向宿主发布 <see cref="IPerfMonitor"/>（设置页、诊断动作、异常摘要）。</summary>
 public sealed class PerformanceMonitorAppExtension : IExtension

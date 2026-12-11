@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ComputerUse;
+namespace FuFuCode.Extensions.ComputerUse;
 
 /// <summary>
 /// Win32 鼠标/键盘输入模拟：统一走 SendInput。

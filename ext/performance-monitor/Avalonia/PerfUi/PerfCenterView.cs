@@ -8,7 +8,7 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 性能中心主控件：顶部仅保留 [ 概览 | 分析 | 协同通路 ] 分段按钮；
@@ -28,7 +28,7 @@ internal sealed class PerfCenterView : UserControl, IDisposable
     private readonly DispatcherTimer _timer;
     private PerfSnapshot? _snapshot;
     private long _lastTotal = -1;
-    private Fufucode.Core.Diagnostics.PerfSessionContext? _lastContext;
+    private FuFuCode.Core.Diagnostics.PerfSessionContext? _lastContext;
     private int _refreshing;
     private int _activeViewIndex; // 0 = 概览, 1 = 分析
     private bool _disposed;
@@ -38,8 +38,8 @@ internal sealed class PerfCenterView : UserControl, IDisposable
         $"spans={_source.SnapshotSpans().Count}; total={_source.TotalWritten}; active={_source.ActiveSpanCount}; " +
         $"lastTotal={_lastTotal}; session={_source.SessionContext?.SessionId ?? "-"}; " +
         $"snapshot={_snapshot?.AllSpans.Count ?? -1}; turns={_snapshot?.TurnCount ?? -1}; " +
-        $"sink={Fufucode.Core.Diagnostics.PerfTracer.Sink?.GetType().Name ?? "-"}; " +
-        $"sameType={Fufucode.Core.Diagnostics.PerfTracer.Sink is PerfRecorder}; " +
+        $"sink={FuFuCode.Core.Diagnostics.PerfTracer.Sink?.GetType().Name ?? "-"}; " +
+        $"sameType={FuFuCode.Core.Diagnostics.PerfTracer.Sink is PerfRecorder}; " +
         $"timer={_timer.IsEnabled}; disposed={_disposed}";
 
     /// <summary>无头验证用：切换到指定视图（0 概览 / 1 分析）。</summary>

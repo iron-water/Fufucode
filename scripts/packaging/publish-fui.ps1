@@ -20,7 +20,7 @@ if (!$OutputDirectory) { $OutputDirectory = Join-Path $root "out/fui/$RuntimeIde
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $isWindowsTarget = $RuntimeIdentifier -like 'win-*'
 
-$publishArgs = @('publish', (Join-Path $root 'src/Fufucode.Fui/Fufucode.Fui.csproj'),
+$publishArgs = @('publish', (Join-Path $root 'src/FuFuCode.Fui/FuFuCode.Fui.csproj'),
     '-c', $Configuration, '-r', $RuntimeIdentifier, '-p:PublishTrimmed=false',
     '-o', $output, '--nologo', '-warnaserror')
 if ($NoReadyToRun) {
@@ -64,7 +64,7 @@ if ($SharedRuntime -and $isWindowsTarget) {
 
 # Remove third-party PDBs to keep the FUI payload lean.
 Get-ChildItem -LiteralPath $output -Recurse -File -Filter '*.pdb' -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -notlike 'Fufucode.*.pdb' -and $_.Name -ne 'fui.pdb' } |
+    Where-Object { $_.Name -notlike 'FuFuCode.*.pdb' -and $_.Name -ne 'fui.pdb' } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
 $exe = Get-Item -LiteralPath $exePath -ErrorAction Stop

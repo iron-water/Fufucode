@@ -1,8 +1,8 @@
 using System;
-using Fufucode.App.Features.Backend;
-using Fufucode.Core.Backend;
+using FuFuCode.App.Features.Backend;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.App.Backend.Tests;
+namespace FuFuCode.App.Backend.Tests;
 
 /// <summary>会话后端徽标映射：名称与图标标识（不按颜色区分内核，统一走三档底色）。</summary>
 internal static class SessionBadgeTests

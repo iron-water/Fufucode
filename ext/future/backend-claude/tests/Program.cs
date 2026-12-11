@@ -1,4 +1,4 @@
-using Fufucode.Claude.Tests;
+using FuFuCode.Claude.Tests;
 
 var checks = new Checks();
 try

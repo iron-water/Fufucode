@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    图片解码、转码与缩放（SkiaSharp + Svg.Skia + Windows WIC + 纯托管小格式解码器）。
+    FUI 终端渲染与附件、FumoHost 的 read_file 图片转码共用。
+  -->
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>FuFuCode.Imaging</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <!-- The SkiaSharp package ships only Windows and macOS natives; Linux needs libSkiaSharp too. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="2.88.9" />
+    <PackageReference Include="Svg.Skia" Version="4.0.0" />
+    <ProjectReference Include="../FuFuCode.Fumo/FuFuCode.Fumo.csproj" />
+    <InternalsVisibleTo Include="fui" />
+    <InternalsVisibleTo Include="FumoHost" />
+    <InternalsVisibleTo Include="FuFuCode.Fui.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Daemon.Tests" />
+  </ItemGroup>
+</Project>

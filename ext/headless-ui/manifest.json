@@ -5,11 +5,11 @@
   "name": "无头 UI 预览",
   "description": "在隔离数据根上以演示会话驱动桌面端真实控件树：快照、截图、导航与控件操作，供 fufucode ui 调用。",
   "category": "tool",
-  "author": "Fufucode Team",
+  "author": "FuFuCode Team",
   "permissions": [
     "读取桌面端安装目录",
     "在临时目录写入隔离数据根与截图"
   ],
-  "bin": "Fufucode.HeadlessUi",
+  "bin": "FuFuCode.HeadlessUi",
   "command": "ui"
 }

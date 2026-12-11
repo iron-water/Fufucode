@@ -1,4 +1,4 @@
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>Codex 的模型目录与通用 CLI 状态投影。</summary>
 public sealed class CodexSessionCoordinator(CodexChatSession chat) : CliSessionCoordinator(chat)

@@ -5,14 +5,14 @@
   "name": "LayerFS 工作区",
   "description": "通过 WSL2 对接 LayerFS：导入独立项目副本、查看分支与提交、在 Docker 沙箱中执行命令并保存检查点。停用保留 Linux Store 数据。",
   "category": "workspace",
-  "author": "Fufucode Team",
+  "author": "FuFuCode Team",
   "permissions": [
     "WSL2 与 Linux Docker Engine",
     "启动 WSL 桥接进程",
     "读取导入目录并写入 Linux Store"
   ],
-  "fumo": "Fufucode.Extensions.LayerFs.dll",
+  "fumo": "FuFuCode.Extensions.LayerFs.dll",
   "faces": {
-    "app": "Fufucode.Extensions.LayerFs.Avalonia.dll"
+    "app": "FuFuCode.Extensions.LayerFs.Avalonia.dll"
   }
 }

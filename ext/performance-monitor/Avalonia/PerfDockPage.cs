@@ -1,7 +1,7 @@
-using Fufucode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Diagnostics.Perf;
 using Avalonia.Controls;
 
-namespace Fufucode.Extensions.PerformanceMonitor;
+namespace FuFuCode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 性能停靠页。实际界面在 <see cref="PerfCenterView"/>：

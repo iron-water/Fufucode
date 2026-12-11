@@ -5,10 +5,10 @@
   "name": "语音朗读",
   "description": "通过系统语音引擎为助手回复提供 TTS 朗读。",
   "category": "service",
-  "author": "Fufucode Team",
+  "author": "FuFuCode Team",
   "permissions": [
     "音频输出",
     "系统语音合成组件"
   ],
-  "fumo": "Fufucode.Extensions.Speech.dll"
+  "fumo": "FuFuCode.Extensions.Speech.dll"
 }

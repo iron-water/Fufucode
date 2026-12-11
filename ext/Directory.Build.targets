@@ -15,7 +15,7 @@
     <ItemGroup Condition="'$(ExtensionHostProgram)' != 'true'">
       <!-- 宿主程序集由宿主提供（加载上下文先取默认上下文），不进载荷。 -->
       <_ExtensionPayload Include="$(OutDir)**/*"
-                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)Fufucode.Fumo*.dll;$(OutDir)Fufucode.Core.dll;$(OutDir)Fufucode.App.*.dll;$(OutDir)FuFuReFS.dll;$(OutDir)licenses/FuFuReFS-LICENSE.txt;$(OutDir)skills/**" />
+                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)FuFuCode.Fumo*.dll;$(OutDir)FuFuCode.Core.dll;$(OutDir)FuFuCode.App.*.dll;$(OutDir)FuFuReFS.dll;$(OutDir)licenses/FuFuReFS-LICENSE.txt;$(OutDir)skills/**" />
     </ItemGroup>
     <ItemGroup Condition="'$(ExtensionHostProgram)' == 'true'">
       <!-- 独立宿主程序（清单 bin）：只带程序本身、runtimeconfig 与桌面端不提供的依赖（ExtensionHostDependency）；

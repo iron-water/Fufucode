@@ -1,6 +1,6 @@
 using System.Threading;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     public readonly struct LiquidGlassDiagnosticsSnapshot
     {

@@ -1,8 +1,8 @@
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-using Fufucode.Core.Backend;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>RPC 型后端（Pi/OMP）的工厂登记：按进程规格造客户端工厂，真正启动发生在打开会话时。</summary>
 public sealed record RpcBackend(BackendId Backend, Func<BackendProcessSpec, IRpcClientFactory?> Create);

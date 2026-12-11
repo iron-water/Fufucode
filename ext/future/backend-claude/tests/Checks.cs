@@ -1,4 +1,4 @@
-namespace Fufucode.Claude.Tests;
+namespace FuFuCode.Claude.Tests;
 
 /// <summary>最小断言计数器；与仓库其它定向测试保持一致的输出格式。</summary>
 internal sealed class Checks

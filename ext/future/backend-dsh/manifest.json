@@ -10,5 +10,5 @@
     "外部 CLI 进程",
     "网络访问"
   ],
-  "fumo": "Fufucode.Extensions.Dsh.dll"
+  "fumo": "FuFuCode.Extensions.Dsh.dll"
 }

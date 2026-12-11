@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Fufucode.Claude;
+namespace FuFuCode.Claude;
 
 /// <summary>
 /// Claude Code CLI `--output-format stream-json` 的帧分类。

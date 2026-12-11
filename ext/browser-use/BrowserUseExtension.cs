@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.BrowserUse;
+namespace FuFuCode.Extensions.BrowserUse;
 
 /// <summary>
 /// 浏览器控制插件（agent.browser-use）的工具集：CDP 调用与 Browser Use 动作契约。

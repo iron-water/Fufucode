@@ -1,6 +1,6 @@
 using System;
 
-namespace Fufucode.Core.Backend;
+namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 统一执行内核标识。默认内核为 FUMO（纯 C# 实现）；

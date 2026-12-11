@@ -8,9 +8,9 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
-using Fufucode.App.Features.Skins.Aero;
+using FuFuCode.App.Features.Skins.Aero;
 
-namespace Fufucode.App.Features.Skins;
+namespace FuFuCode.App.Features.Skins;
 
 /// <summary>
 /// 一次皮肤应用租约：只向目标 Control/TopLevel 追加本租约自己的资源字典与限定样式，
@@ -108,7 +108,7 @@ public sealed class SkinLease : IDisposable
         IStyle? scopedStyles = null;
         if (definition.ScopedStylesUri is { } stylesUri)
         {
-            scopedStyles = new StyleInclude(new Uri("avares://Fufucode.App/"))
+            scopedStyles = new StyleInclude(new Uri("avares://FuFuCode.App/"))
             {
                 Source = new Uri(stylesUri),
             };
@@ -226,7 +226,7 @@ public sealed class SkinLease : IDisposable
     {
         foreach (var caption in _target.GetLogicalDescendants().OfType<Border>()
                      .Where(border => (border.Name == "CustomCaption" || border.Classes.Contains("chromeBar")) &&
-                         border.GetLogicalDescendants().OfType<Fufucode.App.Views.CaptionAssetButton>().Any()))
+                         border.GetLogicalDescendants().OfType<FuFuCode.App.Views.CaptionAssetButton>().Any()))
             AttachCaption(caption);
     }
 

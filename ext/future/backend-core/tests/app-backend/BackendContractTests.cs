@@ -1,9 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
-using Fufucode.Core.Backend;
+using FuFuCode.Core.Backend;
 
-namespace Fufucode.App.Backend.Tests;
+namespace FuFuCode.App.Backend.Tests;
 
 /// <summary>五后端引擎注册与解析、运行时探测、标识映射。</summary>
 internal static class BackendContractTests

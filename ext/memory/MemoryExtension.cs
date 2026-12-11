@@ -1,12 +1,12 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Memory;
-using Fufucode.Core.Extensions;
-using Fufucode.Core.Security;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Memory;
+using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Security;
 
-namespace Fufucode.Extensions.Memory;
+namespace FuFuCode.Extensions.Memory;
 
 /// <summary>
 /// 记忆扩展：激活期间把 <c>memory/MEMORY.md</c> 注入每轮 FUMO 会话，并提供保存与删除工具及数据面板。

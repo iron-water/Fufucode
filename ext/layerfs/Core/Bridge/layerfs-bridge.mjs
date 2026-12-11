@@ -70,7 +70,7 @@ try {
       case 'createSandbox': result = await client.sandbox.create(); break;
       case 'closeSandbox': result = await client.sandbox.close(request.sandbox); break;
       case 'mount': result = await client.workspace.mount(request.sandbox, request.branch); break;
-      case 'exec': result = await client.workspace.exec(ws, request.command, 'Fufucode 命令'); break;
+      case 'exec': result = await client.workspace.exec(ws, request.command, 'FuFuCode 命令'); break;
       case 'commit': result = await client.workspace.commit(ws, request.message); break;
       case 'unmount': result = await client.workspace.unmount(ws); break;
       case 'read': result = await client.fs.read(request.branch, request.path, 1, 100); break;

@@ -1,4 +1,4 @@
-namespace Fufucode.Core;
+namespace FuFuCode.Core;
 
 /// <summary>
 /// 启动一个外部后端进程所需的完整参数（可执行文件、参数、工作目录、环境变量、后端标识）。

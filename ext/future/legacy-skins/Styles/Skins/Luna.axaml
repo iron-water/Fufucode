@@ -2,7 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Luna 皮肤令牌（Windows XP Luna Blue 经典外观）。
          本文件只在 SkinLease 应用时合并进目标 Window/Control 的 Resources；
-         释放时按引用移除，不修改 FufucodeTheme/FluentTokens 或全局 Application.Resources。
+         释放时按引用移除，不修改 FuFuCodeTheme/FluentTokens 或全局 Application.Resources。
          强调色为 XP 经典选择蓝（亮 #316AC5），不跟随系统强调色。
          边界：渐变只放在 chrome / 控件外观层（标题栏、按钮、页签、状态栏）；
          内容纸、编辑器、终端、diff 全部不透明且无渐变。

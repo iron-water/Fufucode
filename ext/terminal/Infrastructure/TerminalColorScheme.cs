@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Fufucode.Extensions.Terminal.Infrastructure;
+namespace FuFuCode.Extensions.Terminal.Infrastructure;
 
 public enum TerminalColorKind { Default, Indexed, Rgb }
 

@@ -5,9 +5,9 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.LogicalTree;
 using Avalonia.Styling;
-using Fufucode.App.Views;
+using FuFuCode.App.Views;
 
-namespace Fufucode.App.Features.Skins.Aero;
+namespace FuFuCode.App.Features.Skins.Aero;
 
 /// <summary>
 /// 把生产标题栏（主窗 CustomCaption、浮动辅助栏、对话框 caption）接到 Aero 呈现。
@@ -93,7 +93,7 @@ public sealed class AeroCaptionAdapter : IDisposable
             foreach (var binding in state.Bindings)
             {
                 var added = new HashSet<string>(StringComparer.Ordinal);
-                // 生产 CaptionAssetButton 构造函数自带 captionButton 类，FufucodeTheme 的
+                // 生产 CaptionAssetButton 构造函数自带 captionButton 类，FuFuCodeTheme 的
                 // `Button.captionButton` 样式模板优先级高于控件自身的 Theme，会盖掉 AeroCaptionButtonTheme 的模板。
                 // 换肤期间临时移除该类（只影响外观，不影响 Click/自动化/尺寸），释放时按快照恢复。
                 binding.Button.Classes.Remove("captionButton");

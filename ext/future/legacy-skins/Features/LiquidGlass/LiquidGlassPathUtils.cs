@@ -3,7 +3,7 @@ using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
 
-namespace Fufucode.App.Features.Skins.LiquidGlass
+namespace FuFuCode.App.Features.Skins.LiquidGlass
 {
     internal static class LiquidGlassPathUtils
     {

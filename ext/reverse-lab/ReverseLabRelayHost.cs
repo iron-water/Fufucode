@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Fufucode.Extensions.ReverseLab;
+namespace FuFuCode.Extensions.ReverseLab;
 
 /// <summary>合规转译中继的运行状态；每一项都对应真实探测结果，不用推测填充。</summary>
 public enum RelayHostState

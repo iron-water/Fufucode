@@ -6,7 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 
-namespace Fufucode.Extensions.Sketch;
+namespace FuFuCode.Extensions.Sketch;
 
 internal enum SketchTool
 {

@@ -1,7 +1,7 @@
 <Project>
   <!-- Keep the hot-reload runtime available, with one registry generator in the App host. -->
   <Target Name="KeepHotReloadGeneratorInHost" BeforeTargets="CoreCompile"
-          Condition="'$(MSBuildProjectName)' != 'Fufucode.App' and $([System.String]::Copy('$(MSBuildProjectName)').StartsWith('Fufucode.'))">
+          Condition="'$(MSBuildProjectName)' != 'FuFuCode.App' and $([System.String]::Copy('$(MSBuildProjectName)').StartsWith('FuFuCode.'))">
     <ItemGroup>
       <Analyzer Remove="@(Analyzer)"
                 Condition="'%(Analyzer.Filename)' == 'AvaloniaUI.DiagnosticsSupport.HotReload.Generator'" />
@@ -10,11 +10,11 @@
 
   <!--
     宿主不裁剪是硬约束，不是可调参数：插件在构建之后才安装，裁剪器看不到它们，裁掉的框架成员会让插件在运行期失败
-    App、CLI、FUI 与 FumoHost（Fufucode.Daemon）都在运行期加载扩展
+    App、CLI、FUI 与 FumoHost（FuFuCode.Daemon）都在运行期加载扩展
     并共用 cli\dotnet 共享运行时，因此均禁止裁剪（PublishTrimmed=true）。
   -->
   <Target Name="RejectTrimmedPluginHost" BeforeTargets="PrepareForPublish"
-          Condition="'$(PublishTrimmed)' == 'true' and ('$(MSBuildProjectName)' == 'Fufucode.App' or '$(MSBuildProjectName)' == 'Fufucode.Cli' or '$(MSBuildProjectName)' == 'Fufucode.Fui' or '$(MSBuildProjectName)' == 'Fufucode.Daemon')">
+          Condition="'$(PublishTrimmed)' == 'true' and ('$(MSBuildProjectName)' == 'FuFuCode.App' or '$(MSBuildProjectName)' == 'FuFuCode.Cli' or '$(MSBuildProjectName)' == 'FuFuCode.Fui' or '$(MSBuildProjectName)' == 'FuFuCode.Daemon')">
     <Error Text="$(MSBuildProjectName) 加载运行期安装的插件，不能裁剪发布（PublishTrimmed=true）。" />
   </Target>
 </Project>

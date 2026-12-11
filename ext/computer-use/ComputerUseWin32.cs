@@ -6,9 +6,9 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Extensions;
+using FuFuCode.Core.Extensions;
 
-namespace Fufucode.Extensions.ComputerUse;
+namespace FuFuCode.Extensions.ComputerUse;
 
 /// <summary>
 /// Win32 屏幕截图：GDI BitBlt 抓取桌面或指定矩形并编码为 PNG。
