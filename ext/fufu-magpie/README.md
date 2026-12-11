@@ -1,8 +1,8 @@
 # fufu-magpie
 
-A [Magpie](https://usemagpie.ai) **agent plugin** for **[Fufucode](https://github.com/iron-water/Fufucode)** (covering both **Fufucode Desktop App** and **FUI**, which share the same FUMO core and root `settings.json`).
+A [Magpie](https://usemagpie.ai) **connect-only agent plugin** for **[Fufucode](https://github.com/iron-water/Fufucode)** (covering both **Fufucode Desktop App** and **FUI**, which share the same FUMO core and root `settings.json`).
 
-Magpie's Agents page and CLI use this plugin to pick a Magpie model and default thinking level for Fufucode, and write Fufucode's shared root `settings.json`.
+Magpie's Agents page and CLI use this plugin to connect Fufucode to your Magpie gateway, keep its model catalog synced, and optionally manage the default thinking level — while letting you switch models freely inside Fufucode without losing Magpie's connected status.
 
 ## Install
 
@@ -12,17 +12,17 @@ From Magpie **Plugins → Discover → Unofficial · GitHub**, or:
 magpie plugin add github:iron-water/fufu-magpie
 ```
 
-Then pick a model for **Fufucode** on Magpie's Agents page or via CLI:
+Then turn **Fufucode** on in Magpie's Agents page (or via CLI):
 
 ```powershell
-magpie fufucode <model>
+magpie fufucode magpie
 # aliases also work:
-magpie fui <model>
-magpie fufu <model>
-magpie fumo <model>
+magpie fui magpie
+magpie fufu magpie
+magpie fumo magpie
 ```
 
-Start Fufucode Desktop App or `fui` normally.
+Start Fufucode Desktop App or `fui` normally and pick any Magpie model inside Fufucode.
 
 ## Package
 
@@ -33,7 +33,7 @@ Start Fufucode Desktop App or `fui` normally.
 - Detection: `bin: "fufucode"` and `dir: "$LOCALAPPDATA/Fufucode"` (detects Desktop App and FUI installations alike)
 - Windows config: `$LOCALAPPDATA/Fufucode/settings.json`
 - Format: `json`
-- Model key: `selectedModel`
+- Mode: connect-only (`agent.model` intentionally omitted so switching models inside Fufucode never causes Magpie to mark Fufucode as disconnected)
 - Settings: `thinking` (`thinkingLevel`: `off` / `low` / `medium` / `high` / `xhigh` / `max`)
 - Magpie manifest: `"magpie": { "agent": "./fufucode.agent.js" }`
 
@@ -42,22 +42,13 @@ Start Fufucode Desktop App or `fui` normally.
 - `version`: `1`, so a newly created Fufucode settings file is not read as its legacy v0 format
 - `providerName`: `Magpie`
 - `baseUrl`: `gateway.v1`
-- `modelId`: the selected Magpie model id
 - `apiKeyEnvironmentVariable`: `MAGPIE_API_KEY`
 - `models`: every Magpie model id offered to Fufucode
 - `api`: `openai-completions`
 
+`connect()` intentionally omits `selectedModel` and `endpoint.modelId`, so Magpie catalog refreshes never overwrite the model you picked inside Fufucode.
+
 The plugin has no launch wrapper and never writes API keys into `settings.json`. Start Fufucode Desktop App or `fui` normally: both read the shared `settings.json`; when it points at a same-machine loopback Magpie gateway and no explicit `MAGPIE_API_KEY` is stored, Fufucode uses Magpie's documented local gateway key (`magpie-fufucode`) so usage from both App and FUI is attributed to `fufucode` without shell wrappers or environment injection.
-
-## Own / direct models
-
-`own()` reads the existing manual `endpoint` and exposes its model ids as direct options:
-
-- `openai-completions` -> OpenAI
-- `openai-responses` -> OpenAI
-- `anthropic-messages` -> Anthropic
-
-This keeps genuinely manual Chat Completions, Responses, and Anthropic Messages configurations usable. An endpoint with provider name `Magpie` is the gateway's own managed endpoint and is deliberately not reported as a direct option.
 
 ## Windows limitation
 

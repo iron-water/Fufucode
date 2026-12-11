@@ -1,5 +1,8 @@
 // Fufucode Desktop App, FUI, and CLI share one root FUMO settings file:
 // $LOCALAPPDATA/Fufucode/settings.json. (fui/settings.json only holds FUI presentation settings.)
+// Leaving agent.model unset makes this a connect-only plugin: Magpie manages the
+// gateway endpoint, available model list, and default thinking level, while the
+// user switches models freely inside Fufucode without breaking Magpie's connected state.
 export const agent = {
   id: "fufucode",
   name: "Fufucode",
@@ -8,9 +11,8 @@ export const agent = {
   dir: "$LOCALAPPDATA/Fufucode",
   config: "$LOCALAPPDATA/Fufucode/settings.json",
   format: "json",
-  model: "selectedModel",
   ua: ["fufucode", "fui", "fumo"],
-  notice: "Fufucode App and FUI share this settings file. Restart running instances to pick up the new model.",
+  notice: "Fufucode App and FUI share this settings file. Pick models inside Fufucode; restart running instances if the gateway changed.",
   settings: [
     {
       key: "thinking",
@@ -36,7 +38,7 @@ export const agent = {
 const MAGPIE_PROVIDER = "Magpie"
 const OPENAI_CHAT = "openai-completions"
 
-const uniqueModelIds = (models, current) => {
+const uniqueModelIds = (models) => {
   const ids = []
   const seen = new Set()
   for (const model of models ?? []) {
@@ -45,95 +47,30 @@ const uniqueModelIds = (models, current) => {
     seen.add(id)
     ids.push(id)
   }
-  const currentId = typeof current?.id === "string" ? current.id.trim() : ""
-  if (currentId && !seen.has(currentId)) ids.push(currentId)
   return ids
 }
 
-export function connect({ gateway, model, models }) {
+export function connect({ gateway, models }) {
   const baseUrl = typeof gateway?.v1 === "string" ? gateway.v1.trim() : ""
-  const modelId = typeof model?.id === "string" ? model.id.trim() : ""
   if (!baseUrl) throw new Error("Magpie did not provide gateway.v1")
-  if (!modelId) throw new Error("Magpie did not provide model.id")
+
+  const ids = uniqueModelIds(models)
+  if (ids.length === 0) throw new Error("Magpie did not provide any models")
 
   return {
     version: 1,
     endpoint: {
       providerName: MAGPIE_PROVIDER,
       baseUrl,
-      modelId,
       apiKeyEnvironmentVariable: "MAGPIE_API_KEY",
-      models: uniqueModelIds(models, model),
+      models: ids,
       api: OPENAI_CHAT
     }
   }
 }
 
-const directForProtocol = (api) => {
-  switch (String(api ?? "").toLowerCase()) {
-    case "":
-    case OPENAI_CHAT:
-    case "openai-responses":
-      return "OpenAI"
-    case "anthropic-messages":
-      return "Anthropic"
-    default:
-      return ""
-  }
-}
-
-const uniqueStrings = (values) => {
-  const out = []
-  const seen = new Set()
-  for (const value of values) {
-    if (typeof value !== "string") continue
-    const id = value.trim()
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    out.push(id)
-  }
-  return out
-}
-
-const normalizeEndpointModel = (model, providerName, knownIds) => {
-  if (typeof model !== "string") return ""
-  const trimmed = model.trim()
-  if (!trimmed || !providerName) return trimmed
-  const prefix = `${providerName}/`
-  if (trimmed.toLowerCase().startsWith(prefix.toLowerCase())) {
-    const stripped = trimmed.slice(prefix.length)
-    if (stripped && knownIds.includes(stripped)) return stripped
-  }
-  return trimmed
-}
-
-export function own({ config, model }) {
-  const endpoint = config?.endpoint
-  if (!endpoint || typeof endpoint !== "object") return []
-
-  const providerName = String(endpoint.providerName ?? "").trim()
-  if (providerName.toLowerCase() === MAGPIE_PROVIDER.toLowerCase()) return []
-
-  const direct = directForProtocol(endpoint.api)
-  if (!direct) return []
-
-  const endpointIds = uniqueStrings([
-    ...(Array.isArray(endpoint.models) ? endpoint.models : []),
-    endpoint.modelId
-  ])
-  const normalizedCurrent = normalizeEndpointModel(model, providerName, endpointIds)
-  const ids = uniqueStrings([...endpointIds, normalizedCurrent])
-
-  return ids
-    .map((id) => ({ value: id, model: id, direct }))
-    .sort((a, b) => (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
-}
-
 // Magpie runs agent modules in moejs. These helpers are exportable for Node's
 // test runner without registering another Magpie plugin or agent.
 export const _internal = {
-  directForProtocol,
-  normalizeEndpointModel,
-  uniqueModelIds,
-  uniqueStrings
+  uniqueModelIds
 }
