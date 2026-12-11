@@ -57,9 +57,14 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public int? MaxResultChars { get; init; }
     /// <summary>按单次调用参数动态声明资源锁（如 subagent 仅对 shared_rw/apply 设屏障）。</summary>
     public Func<PureToolCall, string, ResourceClaim>? CustomClaim { get; init; }
+    /// <summary>按单次调用参数动态声明多个资源锁（如多文件 edit_file / write_file）；null 时退回单数 <see cref="Claim"/>。</summary>
+    public Func<PureToolCall, string, IReadOnlyList<ResourceClaim>>? CustomClaims { get; init; }
     /// <summary>为 true 时表示能力内部自行编排父工作区检查点，外层 WorkspaceTimeline.Track 不重复套锁拍照。</summary>
     public bool TracksOwnCheckpoints { get; init; }
-    public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) => Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
+    public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) =>
+        CustomClaims is { } customClaims && !Effects.HasFlag(ToolEffect.Unknown)
+            ? customClaims(call, root)
+            : Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
     public static CapabilityDescriptor External(PureToolDefinition definition, ToolSource source = ToolSource.Extension, string? origin = null) =>
         new(definition, ToolEffect.Unknown, TrustTier.External) { Source = source, Origin = origin };
     public static CapabilityDescriptor Meta(PureToolDefinition definition, ToolEffect effects, TrustTier trust = TrustTier.Kernel, string origin = "kernel") =>

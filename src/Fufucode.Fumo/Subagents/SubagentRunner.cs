@@ -728,7 +728,6 @@ public sealed class SubagentRunner : IDisposable
             var security = Security;
             var wtDispatcher = new ProductionToolDispatcher(path)
             {
-                EnforceReadBeforeEdit = true,
                 ImageNormalizer = _hooks.GetImageNormalizer?.Invoke(),
                 CommandServices = _hooks.CommandServices,
                 HostExecutionAudit = _hooks.HostExecutionAudit,

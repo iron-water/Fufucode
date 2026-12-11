@@ -152,24 +152,36 @@ internal static class Case15BatchEditTests
                 "相邻区间 ab->XY、cd->删除、ef->Z 内容正确");
             checks.Check(!HasTempLeftovers(workspace), "相邻区间编辑后无 .tmp-* 残留");
 
-            // 4) 结构守卫失败：不写盘、原字节不变、无临时文件。
+            // 4) 已取消 .json 写盘前硬拒，但批量任一条失败仍整体不写盘且无 .tmp-* 残留。
             var jsonFile = Path.Combine(workspace, "config.json");
             const string jsonContent = "{\"a\":1}";
             var jsonWrite = await dispatcher.DispatchAsync(new PureToolCall(
                 "fix15-json-write-" + Guid.NewGuid().ToString("N"), "write_file",
                 JsonSerializer.Serialize(new { path = "config.json", content = jsonContent })));
             checks.Check(jsonWrite.Success, "write_file JSON 成功: " + jsonWrite.Content);
+            var templateEdit = await dispatcher.DispatchAsync(new PureToolCall(
+                "fix15-json-template-" + Guid.NewGuid().ToString("N"), "edit_file",
+                JsonSerializer.Serialize(new { path = "config.json", old_string = "1", new_string = "{{NUM}}" })));
+            checks.Check(templateEdit.Success && (await File.ReadAllTextAsync(jsonFile)) == "{\"a\":{{NUM}}}",
+                "edit_file 允许向 .json 写入模板占位符且无临时文件残留");
+
             var beforeBytes = await File.ReadAllBytesAsync(jsonFile);
-            var jsonEdit = await dispatcher.DispatchAsync(new PureToolCall(
-                "fix15-json-edit-" + Guid.NewGuid().ToString("N"), "edit_file",
-                JsonSerializer.Serialize(new { path = "config.json", old_string = "}", new_string = "]" })));
-            checks.Check(!jsonEdit.Success, "非法 JSON 编辑被结构守卫拒绝");
-            checks.Check(jsonEdit.Content.Contains("不是合法 JSON", StringComparison.Ordinal),
-                "结构守卫失败信息明确: " + jsonEdit.Content);
+            var failedBatch = await dispatcher.DispatchAsync(new PureToolCall(
+                "fix15-json-fail-" + Guid.NewGuid().ToString("N"), "edit_file",
+                JsonSerializer.Serialize(new
+                {
+                    path = "config.json",
+                    edits = new[]
+                    {
+                        new { old_string = "{{NUM}}", new_string = "2" },
+                        new { old_string = "NOT_EXISTS", new_string = "x" },
+                    },
+                })));
+            checks.Check(!failedBatch.Success, "存在未命中项时批量编辑失败");
             var afterBytes = await File.ReadAllBytesAsync(jsonFile);
             checks.Check(SHA256.HashData(beforeBytes).AsSpan().SequenceEqual(SHA256.HashData(afterBytes)),
-                "结构守卫拒绝后文件字节完全未变（未写盘）");
-            checks.Check(!HasTempLeftovers(workspace), "结构守卫拒绝后无 .tmp-* 残留");
+                "批量编辑任一条失败时原字节完全未变（未写盘）");
+            checks.Check(!HasTempLeftovers(workspace), "失败回退后无 .tmp-* 残留");
         }
         finally
         {

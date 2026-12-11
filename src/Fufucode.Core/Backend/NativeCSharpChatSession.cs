@@ -742,10 +742,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (engine is PureCSharpAgentEngine pureEngine)
         {
             if (pureEngine.Primitives is ProductionToolDispatcher primitives)
-            {
                 primitives.AskUserHandler = DispatchAskUserAsync;
-                primitives.ReplayObservedEvents(pureEngine.Events.Read());
-            }
             pureEngine.ApprovalGate = RequestApprovalAsync;
             pureEngine.ImageInput = _ => _supportsImages;
             pureEngine.TakeSteering = TakeSteeringMessage;

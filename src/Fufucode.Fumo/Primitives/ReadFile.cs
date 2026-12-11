@@ -16,7 +16,7 @@ namespace Fufucode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive ReadFile = new(new(new("read_file",
-            "读取任意已知路径，改前先读，独立文件可同轮并行。文本按行分页（带行号）或在路径后选行（:N、:A-B、:A+C、:-N、:1-3,8），二选一；图片直接以图片返回；PDF/Word/Excel/PPT/Notebook/压缩包返回抽取文本；目录返回文件树；其它二进制返回元信息。",
+            "读取任意已知路径，独立文件可同轮并行。文本按行分页（带行号）或在路径后选行（:N、:A-B、:A+C、:-N、:1-3,8），二选一；图片直接以图片返回；PDF/Word/Excel/PPT/Notebook/压缩包返回抽取文本；目录返回文件树；其它二进制返回元信息。",
             """
             {
                 "type": "object",

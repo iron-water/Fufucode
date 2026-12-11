@@ -79,7 +79,6 @@ public static class NativeSessionFactory
             compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
-            EnforceReadBeforeEdit = true,
             WriteIsolation = call =>
             {
                 var policy = evaluator.Store.Current;
@@ -217,11 +216,7 @@ public static class NativeSessionFactory
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
-            Observe = entry =>
-            {
-                log.Append(entry);
-                if (entry.Kind == "executed") builtin.ObserveToolResult(entry.Call, entry.Result);
-            }
+            Observe = entry => log.Append(entry)
         };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
         var dispatcher = new Security.SecurityToolDispatcher(bus, evaluator, audit);

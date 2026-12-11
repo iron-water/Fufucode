@@ -12,9 +12,8 @@ namespace Fufucode.NativeCore.Tests;
 /// <summary>
 /// 输出侧与其他工具回归测试：
 /// - CapabilityDescriptor.MaxResultChars 与 NativeAgentLoop.PruneToolResult（代理对安全、null sequence、recall 回读）
-/// - write_file（新建无 BOM UTF-8、UTF-32/UTF-16/UTF-8 BOM 保持、.jsonc 校验、目录/空路径拒绝）
-/// - edit_file（read_file 行号前缀诊断、单行锚点插多行换行适配、缩进相似行提示、互斥参数、二进制 NUL 拒绝、diff 预览精简与行长上限）
-/// - FileObservationGuard（未读拒绝、read_file 后放行、同长度外部修改 stale 拒绝、workspace restore 清空）
+/// - write_file（无 BOM UTF-8、防双 BOM、CRLF/LF 与非 UTF-8 编码保持、overwrite diff、append、多文件 files[] 批写、符号链接保持、取消 .json 强拒、设备名拒绝）
+/// - edit_file（去读前守卫、无限 edits[]/多文件 files[]、start_line/end_line 范围与纯行号替换、regex 正则、3 阶模糊容错与缩进自适应、非 UTF-8/符号链接/混合 EOL、行号前缀诊断）
 /// - run_command（动态 40K stdout/stderr 池化、尾部优先、超长单行非空切片、InvocationDeadline 超时保留部分输出、TryReadExitCode 横幅兼容）
 /// - escalate + justification + prefix_rule（CommandPrefixGrants 词元/大小写/复合命令/解释器防护、会话复用、审批载荷透出）
 /// - read_file 图片 / update_plan / recall / workspace / kernel / script / mcp / skill
@@ -29,7 +28,7 @@ internal static class OutputToolsTests
             await TestPerToolResultLimitsAndPruneAsync(checks, root);
             await TestWriteFileAsync(checks, root);
             await TestEditFileAsync(checks, root);
-            await TestObservationGuardAsync(checks, root);
+            await TestWriteAndEditAdvancedAsync(checks, root);
             await TestRunCommandAsync(checks, root);
             await TestPrefixRuleAndApprovalAsync(checks, root);
             await TestOtherToolsAsync(checks, root);
@@ -42,8 +41,8 @@ internal static class OutputToolsTests
 
     private static async Task TestPerToolResultLimitsAndPruneAsync(Checks checks, string root)
     {
-        checks.Equal(8 * 1024, ProductionToolDispatcher.Describe("write_file").MaxResultChars, "write_file declares MaxResultChars");
-        checks.Equal(32 * 1024, ProductionToolDispatcher.Describe("edit_file").MaxResultChars, "edit_file declares MaxResultChars");
+        checks.Equal(100 * 1024, ProductionToolDispatcher.Describe("write_file").MaxResultChars, "write_file declares 100K MaxResultChars");
+        checks.Equal(100 * 1024, ProductionToolDispatcher.Describe("edit_file").MaxResultChars, "edit_file declares 100K MaxResultChars");
         checks.Equal(48 * 1024, ProductionToolDispatcher.Describe("run_command").MaxResultChars, "run_command declares MaxResultChars");
         checks.Equal(8 * 1024, ProductionToolDispatcher.Describe("update_plan").MaxResultChars, "update_plan declares MaxResultChars");
 
@@ -117,11 +116,32 @@ internal static class OutputToolsTests
         checks.Equal("世界", new UTF32Encoding(false, true).GetString(over32Bytes, 4, over32Bytes.Length - 4),
             "UTF-32 LE content decoded cleanly");
 
-        // .jsonc structured validation
-        var badJsonc = await Call(d, "write_file", new { path = "settings.jsonc", content = "{ // ok\n \"a\": [ }" });
-        checks.Check(!badJsonc.Success && badJsonc.Content.Contains("不是合法 JSON"), "write_file rejects invalid .jsonc");
+        // Unconstrained .json/.jsonc write + overwrite diff preview + real byte count + CRLF/BOM preservation + anti-double-BOM
+        var badJsonc = await Call(d, "write_file", new { path = "settings.jsonc", content = "{ // template {{VAL}}\n \"a\": [ }" });
+        checks.Check(badJsonc.Success, "write_file does not block non-standard .json/.jsonc syntax");
         var goodJsonc = await Call(d, "write_file", new { path = "settings.jsonc", content = "{ // ok\n \"a\": 1,\n}" });
-        checks.Check(goodJsonc.Success, "write_file accepts valid .jsonc with comments and trailing comma");
+        checks.Check(goodJsonc.Success && goodJsonc.Content.Contains("字节") && goodJsonc.Content.Contains("@@ 第 "),
+            "write_file reports real byte count and overwrite diff: " + goodJsonc.Content);
+
+        // CRLF preservation + anti-double-BOM on overwrite
+        var crlfBomPath = Path.Combine(ws, "win-bom.txt");
+        await File.WriteAllBytesAsync(crlfBomPath, [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("alpha\r\nbeta\r\n")]);
+        var crlfBomRes = await Call(d, "write_file", new { path = "win-bom.txt", content = "\uFEFFalpha\nBETA\n" });
+        checks.Check(crlfBomRes.Success && crlfBomRes.Content.Contains("保留原") && crlfBomRes.Content.Contains("CRLF"),
+            "write_file reports preserved BOM/CRLF conventions: " + crlfBomRes.Content);
+        var crlfBomBytes = await File.ReadAllBytesAsync(crlfBomPath);
+        checks.Check(crlfBomBytes is [0xEF, 0xBB, 0xBF, ..] &&
+                     !(crlfBomBytes.Length >= 6 && crlfBomBytes[3] == 0xEF && crlfBomBytes[4] == 0xBB && crlfBomBytes[5] == 0xBF),
+            "write_file strips duplicate U+FEFF so UTF-8 BOM is never doubled");
+        checks.Equal("alpha\r\nBETA\r\n", Encoding.UTF8.GetString(crlfBomBytes, 3, crlfBomBytes.Length - 3),
+            "write_file preserves existing CRLF line endings when content uses LF");
+
+        // append: true preserves CRLF and does not inject second BOM
+        var appRes = await Call(d, "write_file", new { path = "win-bom.txt", content = "\uFEFFgamma\n", append = true });
+        checks.Check(appRes.Success && appRes.Content.Contains("追加"), "write_file append succeeds: " + appRes.Content);
+        var appBytes = await File.ReadAllBytesAsync(crlfBomPath);
+        checks.Equal("alpha\r\nBETA\r\ngamma\r\n", Encoding.UTF8.GetString(appBytes, 3, appBytes.Length - 3),
+            "write_file append keeps CRLF and single BOM");
 
         // Whitespace path, wrong type, directory target
         checks.Check(!(await Call(d, "write_file", new { path = "   ", content = "x" })).Success, "write_file rejects whitespace path");
@@ -152,10 +172,15 @@ internal static class OutputToolsTests
         checks.Check(!withFooter.Success && withFooter.Content.Contains("行号\\t") && withFooter.Content.Contains("续读提示"),
             "edit_file detects read_file full paged copy including continuation footer: " + withFooter.Content);
 
-        // Indentation/whitespace mismatch hint
-        var badIndent = await Call(d, "edit_file", new { path = "sample.cs", old_string = "  line two\n  line three", new_string = "x" });
-        checks.Check(!badIndent.Success && badIndent.Content.Contains("第 2 行附近"),
-            "edit_file hints line number on indentation mismatch: " + badIndent.Content);
+        // Uniform indentation shift matches cleanly and re-indents new_string; uneven mismatch hints near line
+        var shiftTarget = Path.Combine(ws, "indent.cs");
+        await File.WriteAllTextAsync(shiftTarget, "line one\n    line two\n    line three\nline four\n");
+        var uniformShift = await Call(d, "edit_file", new { path = "indent.cs", old_string = "  line two\n  line three", new_string = "  LINE TWO\n  LINE THREE" });
+        checks.Check(uniformShift.Success && (await File.ReadAllTextAsync(shiftTarget)).Contains("    LINE TWO\n    LINE THREE"),
+            "edit_file uniform indent shift adapts replacement indentation cleanly: " + uniformShift.Content);
+        var unevenIndent = await Call(d, "edit_file", new { path = "sample.cs", old_string = "  line two\n      line three", new_string = "x" });
+        checks.Check(!unevenIndent.Success && unevenIndent.Content.Contains("第 2 行附近"),
+            "edit_file hints line number on uneven indentation mismatch: " + unevenIndent.Content);
 
         // Single-line old_string + multi-line new_string on uniform CRLF file
         var crlfFile = Path.Combine(ws, "crlf.txt");
@@ -199,22 +224,23 @@ internal static class OutputToolsTests
             "BuildEditPreview trims leading unchanged context lines so actual change is shown: " + ctxRes.Content);
 
         var miniFile = Path.Combine(ws, "mini.js");
-        var longEmojiLine = string.Concat(Enumerable.Repeat("😀", 600));
+        var longEmojiLine = string.Concat(Enumerable.Repeat("😀", 1500));
         await File.WriteAllTextAsync(miniFile, "const a='" + longEmojiLine + "';");
         var miniRes = await Call(d, "edit_file", new { path = "mini.js", old_string = "const a='" + longEmojiLine, new_string = "const b='" + longEmojiLine });
-        checks.Check(miniRes.Success && miniRes.Content.Length < 2000 && !HasUnpairedSurrogate(miniRes.Content),
+        checks.Check(miniRes.Success && miniRes.Content.Length < 4600 && miniRes.Content.Contains("字符]") && !HasUnpairedSurrogate(miniRes.Content),
             "BuildEditPreview caps ultra-long line without splitting surrogate pairs");
 
-        // Batch > 3 edits notes omitted previews
+        // Batch > 20 edits succeeds with full previews (no 20-item or Take(3) cutoff)
         var manyFile = Path.Combine(ws, "many.txt");
-        await File.WriteAllTextAsync(manyFile, "k1\nk2\nk3\nk4\nk5\n");
+        await File.WriteAllTextAsync(manyFile, string.Join('\n', Enumerable.Range(1, 25).Select(i => $"key_{i:D2}")) + "\n");
         var manyRes = await Call(d, "edit_file", new
         {
             path = "many.txt",
-            edits = Enumerable.Range(1, 5).Select(i => new { old_string = $"k{i}", new_string = $"v{i}" }).ToArray()
+            edits = Enumerable.Range(1, 25).Select(i => new { old_string = $"key_{i:D2}", new_string = $"val_{i:D2}" }).ToArray()
         });
-        checks.Check(manyRes.Success && manyRes.Content.Contains("其余 2 条编辑已省略预览"),
-            "batch edit reports omitted preview count when > 3 edits");
+        checks.Check(manyRes.Success && !manyRes.Content.Contains("已省略预览") &&
+                     manyRes.Content.Contains("25 条编辑") && manyRes.Content.Contains("+ val_25"),
+            "batch > 20 edits succeeds without 20-item or 3-hunk preview cap: " + manyRes.Content);
 
         var sameLineFile = Path.Combine(ws, "sameline.txt");
         await File.WriteAllTextAsync(sameLineFile, "x y x y x\n");
@@ -247,72 +273,147 @@ internal static class OutputToolsTests
         checks.Check(!dirEdit.Success && dirEdit.Content.Contains("目录"), "edit_file reports directory target");
     }
 
-    private static async Task TestObservationGuardAsync(Checks checks, string root)
+    private static async Task TestWriteAndEditAdvancedAsync(Checks checks, string root)
     {
-        var ws = Directory.CreateDirectory(Path.Combine(root, "guard-ws")).FullName;
-        var file = Path.Combine(ws, "watched.txt");
-        await File.WriteAllTextAsync(file, "aaaa\nbbbb\n");
+        var ws = Directory.CreateDirectory(Path.Combine(root, "adv-ws")).FullName;
+        var d = new ProductionToolDispatcher(ws);
 
-        var d = new ProductionToolDispatcher(ws) { EnforceReadBeforeEdit = true };
-        var unread = await Call(d, "edit_file", new { path = "watched.txt", old_string = "aaaa", new_string = "AAAA" });
-        checks.Check(!unread.Success && unread.Content.Contains("尚未读取"), "EnforceReadBeforeEdit blocks unread edit_file");
+        // 1) No read-before-edit guard & no stale rejection on edit_file / write_file
+        var directPath = Path.Combine(ws, "direct.txt");
+        await File.WriteAllTextAsync(directPath, "v1\nv2\n");
+        var directEdit = await Call(d, "edit_file", new { path = "direct.txt", old_string = "v1", new_string = "V1" });
+        await File.WriteAllTextAsync(directPath, "ext\nv2\n");
+        var extEdit = await Call(d, "edit_file", new { path = "direct.txt", old_string = "ext", new_string = "EXT" });
+        var extWrite = await Call(d, "write_file", new { path = "direct.txt", content = "fresh\n" });
+        checks.Check(directEdit.Success && extEdit.Success && extWrite.Success,
+            "unread and externally modified files can be edited/overwritten directly without observation guard");
 
-        var readCall = new PureToolCall("r1", "read_file", JsonSerializer.Serialize(new { path = "watched.txt:1-1" }));
-        var readRes = await d.DispatchAsync(readCall);
-        d.ObserveToolResult(readCall, readRes);
+        // 2) Fuzzy matching: Unicode lookalikes + trailing whitespace + mixed-EOL local adaptation
+        var fuzzyPath = Path.Combine(ws, "fuzzy.ts");
+        await File.WriteAllTextAsync(fuzzyPath,
+            "const msg = \u201Chello\u201D;\u00A0  \r\n" +
+            "const dash = a \u2014 b;  \r\n" +
+            "alpha\n" +
+            "beta\r\ngamma\r\n");
+        var fuzzyRes = await Call(d, "edit_file", new
+        {
+            path = "fuzzy.ts",
+            edits = new[]
+            {
+                new { old_string = "const msg = \"hello\";\nconst dash = a - b;", new_string = "const msg = \"hi\";\nconst dash = a -- b;" },
+                new { old_string = "beta", new_string = "beta1\nbeta2" },
+            },
+        });
+        checks.Check(fuzzyRes.Success, "fuzzy Unicode/trailing-ws + mixed-EOL local edit succeeds: " + fuzzyRes.Content);
+        var fuzzyDisk = await File.ReadAllTextAsync(fuzzyPath);
+        checks.Check(fuzzyDisk.Contains("const msg = \"hi\";\r\nconst dash = a -- b;") &&
+                     fuzzyDisk.Contains("alpha\nbeta1\r\nbeta2\r\ngamma\r\n"),
+            "fuzzy edits adapt local CRLF cleanly while leaving bare LF untouched");
 
-        var ok1 = await Call(d, "edit_file", new { path = "watched.txt", old_string = "aaaa", new_string = "AAAA" });
-        checks.Check(ok1.Success, "edit_file succeeds after observed read_file with line selector");
-        var ok2 = await Call(d, "edit_file", new { path = "watched.txt", old_string = "bbbb", new_string = "BBBB" });
-        checks.Check(ok2.Success, "chained edit_file succeeds after write updates observed hash");
+        // 3) start_line/end_line scope narrowing + pure line-range replace + delete lines + regex +$ on CRLF
+        var scopedPath = Path.Combine(ws, "scoped.cs");
+        await File.WriteAllTextAsync(scopedPath, "int X() => 1;\r\nint Y() => 1;\r\nint Z() => 1;\r\n");
+        var scopedEdit = await Call(d, "edit_file", new { path = "scoped.cs", start_line = 2, end_line = 2, old_string = "=> 1;", new_string = "=> 2;" });
+        checks.Check(scopedEdit.Success && (await File.ReadAllTextAsync(scopedPath)) == "int X() => 1;\r\nint Y() => 2;\r\nint Z() => 1;\r\n",
+            "start_line/end_line narrows duplicate anchor uniquely");
 
-        // Same-length external overwrite (immune to mtime/length heuristics!)
-        await File.WriteAllTextAsync(file, "AAAA\nXXXX\n");
-        var staleEdit = await Call(d, "edit_file", new { path = "watched.txt", old_string = "AAAA", new_string = "ZZZZ" });
-        checks.Check(!staleEdit.Success && staleEdit.Content.Contains("已被外部修改"),
-            "edit_file detects same-length external modification via SHA-256");
-        var staleWrite = await Call(d, "write_file", new { path = "watched.txt", content = "overwrite" });
-        checks.Check(!staleWrite.Success && staleWrite.Content.Contains("已被外部修改"),
-            "write_file rejects stale overwrite after external modification");
+        var rangeReplace = await Call(d, "edit_file", new { path = "scoped.cs", start_line = 1, end_line = 2, new_string = "int A() => 10;\nint B() => 20;" });
+        checks.Check(rangeReplace.Success && (await File.ReadAllTextAsync(scopedPath)) == "int A() => 10;\r\nint B() => 20;\r\nint Z() => 1;\r\n",
+            "pure line-range edit without old_string replaces specified lines cleanly");
 
-        // Re-read clears stale
-        d.ObserveToolResult(readCall, await d.DispatchAsync(readCall));
-        var afterReread = await Call(d, "edit_file", new { path = "watched.txt", old_string = "XXXX", new_string = "YYYY" });
-        checks.Check(afterReread.Success, "edit_file succeeds after re-reading externally modified file");
+        var regexEdit = await Call(d, "edit_file", new { path = "scoped.cs", regex = true, old_string = @"int (\w+)\(\) => (\d+);$", new_string = "long $1() => $2L;", replace_all = true });
+        checks.Check(regexEdit.Success && (await File.ReadAllTextAsync(scopedPath)) == "long A() => 10L;\r\nlong B() => 20L;\r\nlong Z() => 1L;\r\n",
+            "regex edit supports capture groups and $ line end on CRLF files: " + regexEdit.Content);
 
-        // New file via write_file needs no prior read, and authorizes subsequent edit_file
-        var newWrite = await Call(d, "write_file", new { path = "created.txt", content = "v1" });
-        var editCreated = await Call(d, "edit_file", new { path = "created.txt", old_string = "v1", new_string = "v2" });
-        checks.Check(newWrite.Success && editCreated.Success, "write_file on new file authorizes subsequent edit_file");
+        // 4) Empty existing file with old_string: "" succeeds
+        var emptyFill = Path.Combine(ws, "fill-empty.txt");
+        await File.WriteAllTextAsync(emptyFill, "");
+        var fillRes = await Call(d, "edit_file", new { path = "fill-empty.txt", old_string = "", new_string = "hello empty\n" });
+        checks.Check(fillRes.Success && (await File.ReadAllTextAsync(emptyFill)) == "hello empty\n",
+            "edit_file fills existing empty file when old_string is empty");
 
-        // workspace(diff) preserves observed digests; workspace(restore) clears them
-        d.ObserveToolResult(new("wd", "workspace", """{"action":"diff","from":"a","to":"b"}"""), new("wd", true, "ok"));
-        var afterDiff = await Call(d, "edit_file", new { path = "created.txt", old_string = "v2", new_string = "v3" });
-        checks.Check(afterDiff.Success, "workspace(diff) preserves file observations");
-        d.ObserveToolResult(new("wr", "workspace", """{"action":"restore","id":"abc"}"""), new("wr", true, "ok"));
-        var afterRestore = await Call(d, "edit_file", new { path = "created.txt", old_string = "v3", new_string = "v4" });
-        checks.Check(!afterRestore.Success && afterRestore.Content.Contains("尚未读取"),
-            "workspace(restore) invalidates all file observations");
+        // 5) Multi-file files[] batch write + atomic multi-file files[] batch edit + CustomClaims
+        var mfWrite = await Call(d, "write_file", new
+        {
+            files = new[]
+            {
+                new { path = "m1.txt", content = "one\n" },
+                new { path = "m2.txt", content = "two\n" },
+            },
+        });
+        checks.Check(mfWrite.Success && File.Exists(Path.Combine(ws, "m1.txt")) && File.Exists(Path.Combine(ws, "m2.txt")),
+            "write_file files[] creates multiple files in one call");
+        var writeClaims = ProductionToolDispatcher.Describe("write_file").Claims(
+            new("wc", "write_file", """{"files":[{"path":"m1.txt","content":"a"},{"path":"m2.txt","content":"b"}]}"""), ws);
+        checks.Equal(2, writeClaims.Count, "CustomClaims emits distinct per-file write claims for multi-file write_file");
 
-        // Session resume replay: remembers fresh observed files and skips externally modified ones
-        var freshPath = Path.Combine(ws, "resumed-fresh.txt");
-        var staleDiskPath = Path.Combine(ws, "resumed-stale.txt");
-        await File.WriteAllTextAsync(freshPath, "hello-fresh");
-        await File.WriteAllTextAsync(staleDiskPath, "before-close");
-        var resumeDispatcher = new ProductionToolDispatcher(ws) { EnforceReadBeforeEdit = true };
-        var eventTime = DateTimeOffset.UtcNow.AddSeconds(5);
-        File.SetLastWriteTimeUtc(freshPath, eventTime.AddSeconds(-3).UtcDateTime);
-        File.SetLastWriteTimeUtc(staleDiskPath, eventTime.AddSeconds(10).UtcDateTime);
-        resumeDispatcher.ReplayObservedEvents([
-            new KernelEvent("result", Call: new("rr1", "read_file", """{"path":"resumed-fresh.txt"}"""),
-                Result: new("rr1", true, "hello-fresh")) { Timestamp = eventTime },
-            new KernelEvent("result", Call: new("rr2", "write_file", """{"path":"resumed-stale.txt","content":"before-close"}"""),
-                Result: new("rr2", true, "ok")) { Timestamp = eventTime },
-        ]);
-        var resumedFreshEdit = await Call(resumeDispatcher, "edit_file", new { path = "resumed-fresh.txt", old_string = "hello-fresh", new_string = "updated-fresh" });
-        var resumedStaleEdit = await Call(resumeDispatcher, "edit_file", new { path = "resumed-stale.txt", old_string = "before-close", new_string = "x" });
-        checks.Check(resumedFreshEdit.Success && !resumedStaleEdit.Success && resumedStaleEdit.Content.Contains("尚未读取"),
-            "ReplayObservedEvents remembers unchanged files on resume and skips externally modified ones");
+        var mfAtomicFail = await Call(d, "edit_file", new
+        {
+            files = new object[]
+            {
+                new { path = "m1.txt", old_string = "one", new_string = "ONE" },
+                new { path = "m2.txt", old_string = "MISSING", new_string = "TWO" },
+            },
+        });
+        checks.Check(!mfAtomicFail.Success && (await File.ReadAllTextAsync(Path.Combine(ws, "m1.txt"))) == "one\n",
+            "multi-file edit_file fails atomically without partial writes");
+
+        var mfEdit = await Call(d, "edit_file", new
+        {
+            files = new object[]
+            {
+                new { path = "m1.txt", old_string = "one", new_string = "ONE" },
+                new { path = "m2.txt", old_string = "two", new_string = "TWO" },
+            },
+        });
+        checks.Check(mfEdit.Success &&
+                     (await File.ReadAllTextAsync(Path.Combine(ws, "m1.txt"))) == "ONE\n" &&
+                     (await File.ReadAllTextAsync(Path.Combine(ws, "m2.txt"))) == "TWO\n",
+            "multi-file edit_file commits across files atomically");
+
+        // 6) Non-UTF-8 encoding (GB18030/GBK lossless roundtrip + Windows-1252 auto-upgrade to UTF-8 on Chinese insert)
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var gbkEnc = Encoding.GetEncoding(54936);
+        var gbkPath = Path.Combine(ws, "gbk.txt");
+        await File.WriteAllBytesAsync(gbkPath, gbkEnc.GetBytes("标题=旧值\r\n"));
+        var gbkEdit = await Call(d, "edit_file", new { path = "gbk.txt", old_string = "旧值", new_string = "新值" });
+        var gbkBytes = await File.ReadAllBytesAsync(gbkPath);
+        checks.Check(gbkEdit.Success && gbkBytes.AsSpan().SequenceEqual(gbkEnc.GetBytes("标题=新值\r\n")),
+            "edit_file decodes and writes back GB18030/GBK losslessly without corrupting bytes");
+
+        var cp1252Enc = Encoding.GetEncoding(1252);
+        var latinPath = Path.Combine(ws, "latin.txt");
+        await File.WriteAllBytesAsync(latinPath, cp1252Enc.GetBytes("café=1\n"));
+        var latinUpgrade = await Call(d, "edit_file", new { path = "latin.txt", old_string = "1", new_string = "中文" });
+        var latinBytes = await File.ReadAllBytesAsync(latinPath);
+        checks.Check(latinUpgrade.Success && latinUpgrade.Content.Contains("UTF-8") &&
+                     Encoding.UTF8.GetString(latinBytes) == "café=中文\n",
+            "edit_file automatically upgrades narrow Windows-1252 to UTF-8 without losing inserted Chinese text");
+
+        // 7) Symlink target preserved when editing/writing through symlink (if OS permits symlink creation)
+        var realTarget = Path.Combine(ws, "real.txt");
+        var linkPath = Path.Combine(ws, "link.txt");
+        await File.WriteAllTextAsync(realTarget, "symlink-v1\n");
+        var linkCreated = false;
+        try
+        {
+            File.CreateSymbolicLink(linkPath, realTarget);
+            linkCreated = true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+        if (linkCreated)
+        {
+            var symEdit = await Call(d, "edit_file", new { path = "link.txt", old_string = "symlink-v1", new_string = "symlink-v2" });
+            var symInfo = new FileInfo(linkPath);
+            checks.Check(symEdit.Success && symInfo.LinkTarget is not null &&
+                         (await File.ReadAllTextAsync(realTarget)) == "symlink-v2\n",
+                "edit_file updates real target through symlink without replacing the symlink itself");
+        }
     }
 
     private static async Task TestRunCommandAsync(Checks checks, string root)

@@ -469,23 +469,23 @@ internal static class PureCSharpContractTests
             checks.Check(!noContentRes.Success, "缺少 content 的 write_file 被拒绝");
             checks.Equal("keep-me", await File.ReadAllTextAsync(editTarget), "缺少 content 时原文件未被清空");
 
-            // ════════════════ 写盘前守卫：非法 JSON 不得落盘 ════════════════
+            // ════════════════ 按用户要求取消 .json/.jsonc 写盘前语法硬拒 ════════════════
             await File.WriteAllTextAsync(Path.Combine(tempDir, "good.json"), "{\"a\":1}");
-            var badJsonWrite = await dispatcher.DispatchAsync(new PureToolCall("j1", "write_file",
-                "{\"path\":\"good.json\",\"content\":\"{\\\"a\\\": 1,\"}"));
-            checks.Check(!badJsonWrite.Success && badJsonWrite.Content.Contains("不是合法 JSON"),
-                "非法 JSON 被写盘前守卫拒绝");
-            checks.Equal("{\"a\":1}", await File.ReadAllTextAsync(Path.Combine(tempDir, "good.json")),
-                "被拒绝的写入没有破坏原文件");
+            var templateJsonWrite = await dispatcher.DispatchAsync(new PureToolCall("j1", "write_file",
+                "{\"path\":\"good.json\",\"content\":\"{\\\"a\\\": {{VALUE}},}\"}"));
+            checks.Check(templateJsonWrite.Success &&
+                         (await File.ReadAllTextAsync(Path.Combine(tempDir, "good.json"))).Contains("{{VALUE}}"),
+                "write_file 不再因扩展名 .json/.jsonc 硬拒非标准或模板 JSON");
 
             var jsoncWrite = await dispatcher.DispatchAsync(new PureToolCall("j2", "write_file",
                 "{\"path\":\"ok.json\",\"content\":\"{\\n  // 注释\\n  \\\"a\\\": 1,\\n}\"}"));
-            checks.Check(jsoncWrite.Success, "允许注释与尾随逗号的 JSONC 不被误伤");
+            checks.Check(jsoncWrite.Success, "JSONC 正常写入");
 
-            var badJsonEdit = await dispatcher.DispatchAsync(new PureToolCall("j3", "edit_file",
-                "{\"path\":\"good.json\",\"old_string\":\"1\",\"new_string\":\"}\"}"));
-            checks.Check(!badJsonEdit.Success && badJsonEdit.Content.Contains("不是合法 JSON"),
-                "edit_file 同样受写盘前守卫保护");
+            var templateJsonEdit = await dispatcher.DispatchAsync(new PureToolCall("j3", "edit_file",
+                "{\"path\":\"good.json\",\"old_string\":\"{{VALUE}}\",\"new_string\":\"42\"}"));
+            checks.Check(templateJsonEdit.Success &&
+                         (await File.ReadAllTextAsync(Path.Combine(tempDir, "good.json"))).Contains("42"),
+                "edit_file 不再按扩展名阻断编辑");
 
             // 整文件读取必须按行边界截断并给出续读指引，而不是整篇塞入后被循环层从中间切断。
             var longFile = Path.Combine(tempDir, "Long.cs");
