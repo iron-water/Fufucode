@@ -522,6 +522,47 @@ internal static class StructuredInputAndReadImageTests
         Require(joined.Contains("[📋 #a1b2 · 2行 · JSON]", StringComparison.Ordinal) &&
                 !joined.Contains("<pasted_content", StringComparison.Ordinal),
             "transcript summarizes isolated <pasted_content> tag as compact badge");
+
+        // Submitted file attachments (e.g. pasted .md path) must render as bordered cards, NOT dump raw Markdown!
+        var mdStandalone = new TuiLine("user",
+            "design.md\n\n[项目文件：docs/design.md]\n# 绝密原文件标题\n\n| 列A | 列B |\n| --- | --- |\n| raw_md_cell | 123 |\n[文件结束]");
+        var mdFrame = new TerminalLayout().Arrange(
+            new TuiView("C:/p", "S", "m", "就绪", [mdStandalone], "", 0, 0, null), 100, 24);
+        var mdJoined = string.Join('\n', mdFrame.Rows.Select(r => r.Text));
+        Require(mdJoined.Contains("╭─ 📄 docs/design.md", StringComparison.Ordinal) &&
+                mdJoined.Contains("Markdown · 5 行", StringComparison.Ordinal) &&
+                !mdJoined.Contains("绝密原文件标题", StringComparison.Ordinal) &&
+                !mdJoined.Contains("raw_md_cell", StringComparison.Ordinal) &&
+                !mdJoined.Contains("[项目文件：", StringComparison.Ordinal),
+            $"pasted markdown file renders as compact bordered card without dumping raw markdown:\n{mdJoined}");
+        Require(!mdFrame.Rows.Any(r => r.Text.Trim() == "▌ design.md"),
+            "standalone pasted file suppresses redundant bare filename line above card");
+        Require(mdFrame.Rows.All(r => TerminalText.Width(r.Text) <= 100),
+            "attachment card rows fit strictly within terminal width");
+
+        // Mixed prose + multiple attachment categories + real image: prose & image stay rendered, files become cards!
+        var mixedWithImage = new TuiLine("user",
+            "帮我对照文档和截图\n\n[项目文件：notes.md]\n# 不该展开的正文\n第二行\n[文件结束]\n\n[文档附件：guide.pdf · PDF · 5 页]\npage 1 text\n[文档结束]\n\n[项目目录：src · 3 文件]\na.cs\n[目录结束]\n\n[压缩包：pkg.zip · 2 文件]\n1.txt\n[压缩包结束]\n\n[二进制文件：data.db · SQLite]\nmeta\n[文件结束]",
+            Images: [new TuiImage("shot.png", "image/png", TinyPng, MaxRows: 6)]);
+        var mixedFrame = new TerminalLayout().Arrange(
+            new TuiView("C:/p", "S", "m", "就绪", [mixedWithImage], "", 0, 0, null), 120, 32);
+        var mixedJoined = string.Join('\n', mixedFrame.Rows.Select(r => r.Text));
+        Require(mixedJoined.Contains("帮我对照文档和截图", StringComparison.Ordinal) &&
+                mixedJoined.Contains("╭─ 📄 notes.md", StringComparison.Ordinal) &&
+                mixedJoined.Contains("╭─ 📑 guide.pdf", StringComparison.Ordinal) &&
+                mixedJoined.Contains("╭─ 📁 src/", StringComparison.Ordinal) &&
+                mixedJoined.Contains("╭─ 📦 pkg.zip", StringComparison.Ordinal) &&
+                mixedJoined.Contains("╭─ ⚙ data.db", StringComparison.Ordinal) &&
+                !mixedJoined.Contains("不该展开的正文", StringComparison.Ordinal) &&
+                !mixedJoined.Contains("page 1 text", StringComparison.Ordinal) &&
+                mixedFrame.Rows.Any(r => r.Images is { Count: > 0 } || r.Text.Contains("shot.png", StringComparison.Ordinal)),
+            "mixed user prompt keeps prose and image rendering while turning all file envelopes into cards");
+
+        // Pinned prompt / compact summary uses concise badge without leaking raw file contents.
+        var summary = TerminalLayout.FormatUserTranscriptText(mdStandalone.Text);
+        Require(summary.Contains("[📄 design.md · 5行]", StringComparison.Ordinal) &&
+                !summary.Contains("绝密原文件标题", StringComparison.Ordinal),
+            $"FormatUserTranscriptText summarizes file envelope cleanly, got [{summary}]");
     }
 
     private static async Task FumoReadImageAndEventExternalizationAsync()
