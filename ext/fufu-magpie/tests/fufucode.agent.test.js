@@ -8,15 +8,26 @@ import { _internal, agent, connect } from "../fufucode.agent.js"
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
-test("package declares the unified fufu-magpie connect-only agent plugin and entry file", () => {
+test("package declares the unified fufu-magpie connect-only agent plugin, icon, and entry file", () => {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
   assert.equal(manifest.name, "fufu-magpie")
-  assert.equal(manifest.version, "0.3.0")
+  assert.equal(manifest.version, "0.3.1")
   assert.equal(manifest.type, "module")
   assert.equal(manifest.main, undefined)
   assert.equal(manifest.exports, undefined)
-  assert.deepEqual(manifest.magpie, { agent: "./fufucode.agent.js" })
+  assert.equal(manifest.magpie?.agent, "./fufucode.agent.js")
+  assert.equal(manifest.magpie?.icon, agent.icon)
   assert.equal(manifest.repository?.url, "git+https://github.com/iron-water/fufu-magpie.git")
+})
+
+test("agent and manifest expose a valid inline JPEG data URI icon within Magpie limits", () => {
+  assert.equal(typeof agent.icon, "string")
+  assert.ok(agent.icon.startsWith("data:image/jpeg;base64,"))
+  const raw = Buffer.from(agent.icon.slice("data:image/jpeg;base64,".length), "base64")
+  assert.ok(raw.length > 1000 && raw.length < 1024 * 1024)
+  assert.equal(raw[0], 0xff)
+  assert.equal(raw[1], 0xd8)
+  assert.equal(raw[2], 0xff)
 })
 
 test("agent metadata configures connect-only wiring over Fufucode shared settings", () => {
