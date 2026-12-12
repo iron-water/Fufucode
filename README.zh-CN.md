@@ -106,7 +106,7 @@ flowchart TB
 
 | 平台 | 发布包 / 下载入口 | 内置运行时 | 说明与前置条件 |
 | --- | --- | --- | --- |
-| **Windows x64（最新）** | [`v2.2.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.2.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`**（共享于 `cli\dotnet\`） | 默认随包内置 `chat.interactive-ui` 与 `performance.monitor`；其余扩展位于 `FuFuCode-2.2.0-win-x64-plugins.zip`。安装器未签名，请结合 `SHA256SUMS.txt` 校验；安装后需**新开一个终端**方可直接调用 `fui` 与 `fufucode`。 |
+| **Windows x64（最新）** | [`v2.3.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.3.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`**（共享于 `cli\dotnet\`） | 默认随包内置 `chat.interactive-ui` 与 `performance.monitor`；其余扩展位于 `FuFuCode-2.3.0-win-x64-plugins.zip`。安装器未签名，请结合 `SHA256SUMS.txt` 校验；安装后需**新开一个终端**方可直接调用 `fui`、`fufucode` 与 `ffc`。 |
 | **Linux x64（最新大版本）** | [`v2.0.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`**（v2.0.0 包）/ 基于 `main` 自编译为 **`.NET 11`** | 运行 `./fufucode-linux-x64/install.sh` 免 `sudo` 安装到 `~/.local/lib/fufucode` 并软链至 `~/.local/bin/{fufucode,fui}`。桌面端需要图形会话，CLI 与 FUI 可在纯终端运行；x64 需支持 x86-64-v2+。 |
 
 - **外部依赖说明**：

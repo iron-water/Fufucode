@@ -82,7 +82,7 @@ function Resolve-RepoDefaultVersion {
             if ($ver) { return $ver }
         } catch { }
     }
-    return '2.2.0'
+    return '2.3.0'
 }
 
 function ConvertTo-VersionParts {

@@ -106,7 +106,7 @@ flowchart TB
 
 | Platform | Package / Entry | Bundled Runtime | Notes |
 | --- | --- | --- | --- |
-| **Windows x64 (Latest)** | [`v2.2.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.2.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `FuFuCode-2.2.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui` and `fufucode`. |
+| **Windows x64 (Latest)** | [`v2.3.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.3.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `FuFuCode-2.3.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui`, `fufucode` and `ffc`. |
 | **Linux x64 (Latest Major)** | [`v2.0.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`** (v2.0.0 archive) / **`.NET 11`** when built from `main` | No `sudo` required (`./fufucode-linux-x64/install.sh` installs to `~/.local/lib/fufucode` & links `~/.local/bin/{fufucode,fui}`). Desktop App requires a graphical session; CLI/FUI work headless. Requires x86-64-v2+ on x64. |
 
 - **External dependencies**:
